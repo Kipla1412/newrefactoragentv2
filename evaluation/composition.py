@@ -158,7 +158,14 @@ def build_engine(
 
 
 def build_tracker(config: Any, **kwargs: Any) -> EvaluationTracker:
-    """Build the MLflow tracker, reusing the framework's MLflow setup."""
+    """Build the MLflow tracker, reusing the framework's MLflow setup.
+
+    The judge's rationale is stored only when
+    ``evaluation.llm.log_rationale`` enables it; otherwise only scores and
+    pass/fail are recorded.
+    """
+    if "log_reasons" not in kwargs and config is not None:
+        kwargs["log_reasons"] = MetricSelection.log_rationale(config)
     return EvaluationTracker(config, **kwargs)
 
 

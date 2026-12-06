@@ -8,6 +8,11 @@ configuration. Dependencies point inward only:
 See ``docs/evaluation.md`` for the layer map.
 """
 
+from evaluation.core.actions import (
+    ActionRecord,
+    ActionRecorder,
+    describe_actions,
+)
 from evaluation.core.dataset import DatasetError, EvalCase, EvalDataset
 from evaluation.core.engine import EvaluationEngine, dedupe_metrics
 from evaluation.core.metric import (
@@ -28,6 +33,8 @@ from evaluation.core.registry import MetricRegistry
 from evaluation.core.selection import MetricSelection
 
 __all__ = [
+    "ActionRecord",
+    "ActionRecorder",
     "CheckFn",
     "DatasetError",
     "DeterministicMetric",
@@ -44,5 +51,6 @@ __all__ = [
     "MetricSelection",
     "MetricStatus",
     "dedupe_metrics",
+    "describe_actions",
     "utc_now",
 ]

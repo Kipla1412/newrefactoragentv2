@@ -135,6 +135,26 @@ class MLflowDeepEvalMetric:
         if missing:
             return self._skipped(context, missing)
 
+        # Resolve the trace once, and judge only what it actually contains. These
+        # metrics fail open: with no steps they still return "ok", which reads as
+        # a pass. A turn that took no action has nothing to score.
+        trace = None
+        if self.spec.requires_trace:
+            trace = self._resolve_trace(context)
+            if trace is None:
+                return self._skipped(
+                    context,
+                    ["requires an MLflow trace (it could not be loaded)"],
+                )
+            if self.spec.requires_tool_spans and not _has_tool_spans(trace):
+                return self._skipped(
+                    context,
+                    [
+                        "no tool calls in the trace: the agent took no action, "
+                        "so there is nothing to judge"
+                    ],
+                )
+
         try:
             scorer = self.scorer
         except Exception as exc:  # noqa: BLE001 - construction can need credentials
@@ -149,7 +169,7 @@ class MLflowDeepEvalMetric:
             )
 
         try:
-            feedback = self._call(scorer, context)
+            feedback = self._call(scorer, context, trace)
         except Exception as exc:  # noqa: BLE001 - a judge failure is not fatal
             logger.warning("Scorer '%s' raised: %s", self.name, exc)
             return self._result(
@@ -177,7 +197,7 @@ class MLflowDeepEvalMetric:
 
     # Internals
 
-    def _call(self, scorer: Any, context: EvaluationContext):
+    def _call(self, scorer: Any, context: EvaluationContext, trace: Any = None):
         """Invoke the scorer with the inputs this framework can supply."""
         expectations = self._expectations(context)
         kwargs: dict[str, Any] = {
@@ -190,7 +210,6 @@ class MLflowDeepEvalMetric:
         # MLflow reads ``tools_called`` from trace spans, so a tool metric needs
         # the execution's trace. Passing it also lets MLflow resolve inputs and
         # outputs from the trace where they were not supplied.
-        trace = self._resolve_trace(context)
         if trace is not None:
             kwargs["trace"] = trace
 
@@ -360,6 +379,22 @@ def feedback_to_metric_result(
 
 
 # Helpers
+
+
+def _has_tool_spans(trace: Any) -> bool:
+    """Whether a trace recorded any tool call.
+
+    These metrics judge actions. With no tool spans there are no steps to read,
+    and MLflow nevertheless returns a score — plan_quality answered 1.00 for a
+    turn that did nothing. Callers use this to skip instead.
+    """
+    try:
+        from mlflow.entities import SpanType
+
+        return bool(trace.search_spans(span_type=SpanType.TOOL))
+    except Exception as exc:  # noqa: BLE001 - a trace is best-effort
+        logger.debug("Could not inspect trace spans: %s", exc)
+        return False
 
 
 def _context_value(context: EvaluationContext, key: str) -> Any:

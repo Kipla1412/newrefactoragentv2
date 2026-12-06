@@ -199,6 +199,26 @@ class OfflineRunner:
                 report.summary, [case.to_dict() for case in report.failures]
             )
 
+            # The judge's reasoning, when enabled: scores alone do not say *why*
+            # a case failed, and that is what makes a run actionable.
+            if getattr(self._tracker, "logs_reasons", False):
+                self._tracker.log_rationales(
+                    {
+                        "dataset": dataset.dataset_name,
+                        "version": dataset.version,
+                        "cases": [
+                            {
+                                "case_id": case.case_id,
+                                "actions": list(case.actions),
+                                "checks": list(case.checks),
+                                "llm_reasons": case.llm_reasons,
+                                "narrative": case.narrative,
+                            }
+                            for case in results
+                        ],
+                    }
+                )
+
             logger.info("Evaluation finished", extra={"fields": report.summary})
             return report
 

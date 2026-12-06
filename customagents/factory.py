@@ -33,6 +33,7 @@ from config.config import Config
 from config.schemas import AgentYaml
 from agent.session import Session
 from evaluation.composition import attach_observer
+from memory.composition import attach_memory
 
 # Default name → class mapping. This is the ONE place concretions are
 # referenced; new agents are registered here (or at runtime through the
@@ -197,6 +198,11 @@ class AgentFactory:
         # configured name that metric configuration is keyed on. Best-effort:
         # an agent must be usable even if evaluation cannot be set up.
         attach_observer(agent, config)
+
+        # 6b. Procedural memory, when configured for this agent. Same reasoning as
+        # evaluation: this is the only place agents are constructed, so every entry
+        # point gets it. A no-op unless memory.enabled and the agent opts in.
+        attach_memory(agent, config)
 
         # 7. Name the session after the configured agent, not the class. Runs and
         # spans are tagged from the session name, so this makes a run filterable

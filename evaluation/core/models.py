@@ -95,6 +95,31 @@ class EvaluationContext:
         """Alias for :attr:`output`, matching the deterministic checks."""
         return self.output
 
+    @property
+    def actions(self) -> tuple[Mapping[str, Any], ...]:
+        """What the agent did, in order.
+
+        Each entry describes one tool call: its name, whether it succeeded, how
+        long it took, the names of the arguments it was given, and the error when
+        it failed. Values are not included, so no patient data is exposed.
+
+        Populated by the agent loop for live executions and by the case runner for
+        dataset runs; empty when the agent took no action.
+        """
+        raw = self.metadata.get("actions") or ()
+        return tuple(item for item in raw if isinstance(item, Mapping))
+
+    def describe_actions(self) -> str:
+        """A one-line, human-readable summary of what the agent did.
+
+        Returns:
+            For example ``"fhir__get_patient_core_by_id (ok, 42ms); ..."``, or
+            ``"no tool calls"`` when the execution took no action.
+        """
+        from evaluation.core.actions import describe_actions
+
+        return describe_actions(self.actions)
+
 
 @dataclass(frozen=True)
 class MetricResult:

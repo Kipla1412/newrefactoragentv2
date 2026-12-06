@@ -74,6 +74,8 @@ class CaseResult:
     tool_calls: tuple[str, ...] = ()
     event_count: int = 0
     execution_id: str = ""
+    #: Content-safe record of each tool call, in order.
+    actions: tuple[dict[str, Any], ...] = ()
 
     @property
     def fully_passed(self) -> bool:
@@ -150,7 +152,50 @@ class CaseResult:
             tool_calls=tuple(context.tool_calls),
             event_count=int(context.metadata.get("event_count", 0) or 0),
             execution_id=context.execution_id,
+            actions=context.actions,
         )
+
+    @property
+    def action_summary(self) -> str:
+        """One-line narrative of what the agent did."""
+        from evaluation.core.actions import describe_actions
+
+        return describe_actions(self.actions)
+
+    @property
+    def narrative(self) -> str:
+        """What the agent did and how it was judged, in one readable block.
+
+        Scores alone do not answer "what happened?". This renders the actions, the
+        verdicts and the judge's reasoning together, so a failure can be acted on
+        without opening four tabs.
+        """
+        lines: list[str] = [f"{self.case_id} — {self.scenario}"]
+
+        lines.append(f"  actions : {self.action_summary}")
+
+        if self.checks:
+            lines.append("  checks  :")
+            for check in self.checks:
+                mark = "PASS" if check.get("passed") else "FAIL"
+                lines.append(f"    {mark} {check.get('name')}: {check.get('detail', '')}")
+
+        if self.llm_scores:
+            lines.append("  judge   :")
+            for name, score in self.llm_scores.items():
+                reason = self.llm_reasons.get(name, "")
+                lines.append(f"    {score:>5.2f} {name}: {reason}")
+
+        if self.skipped_checks:
+            lines.append("  skipped :")
+            for skipped in self.skipped_checks:
+                lines.append(f"    {skipped}")
+
+        lines.append(
+            f"  verdict : {'PASS' if self.fully_passed else 'FAIL'}"
+            f" ({self.checks_passed}/{self.checks_total})"
+        )
+        return "\n".join(lines)
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable view of the result."""
@@ -173,6 +218,8 @@ class CaseResult:
             "check_score": self.check_score,
             "llm_scores": self.llm_scores,
             "llm_reasons": self.llm_reasons,
+            "actions": list(self.actions),
+            "action_summary": self.action_summary,
         }
 
 

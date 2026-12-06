@@ -202,6 +202,14 @@ class EvaluationTracker:
             client.log_metric(target_run, f"{prefix}total", float(result.total))
             client.log_metric(target_run, f"{prefix}duration_ms", float(result.duration_ms))
 
+            # What the agent did, in words. A tag, not a metric: this is for a
+            # human reading the run, and it is the part a score cannot express.
+            client.set_tag(
+                target_run,
+                f"{prefix}actions",
+                result.context.describe_actions()[:MAX_REASON_CHARS],
+            )
+
             # The correlation ids are a tag on every run, so a run and its trace
             # can always be traced back to one execution.
             if context.execution_id:
@@ -222,6 +230,28 @@ class EvaluationTracker:
         from mlflow.tracking import MlflowClient
 
         return MlflowClient()
+
+    @property
+    def logs_reasons(self) -> bool:
+        """Whether the judge's rationale is being stored."""
+        return self._log_reasons
+
+    def log_rationales(self, payload: dict[str, Any]) -> None:
+        """Attach the per-metric reasoning to the open run as an artifact.
+
+        Tags hold one line per metric; a run over a dataset has many cases, so the
+        full set is written as ``rationales.json`` where it stays readable and is
+        not clipped.
+
+        Args:
+            payload: JSON-serializable reasoning, keyed however the caller likes.
+        """
+        if not self.active:
+            return
+        try:
+            self._client.log_dict(self._run_id, payload, "rationales.json")
+        except Exception as exc:  # noqa: BLE001 - tracking is best-effort
+            logger.warning("Failed to log rationales: %s", exc)
 
     def log_failures(self, failures: list[dict[str, Any]]) -> None:
         """Attach a failure list to the open run."""

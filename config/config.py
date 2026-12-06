@@ -170,9 +170,61 @@ class Neo4jConfig(BaseModel):
     user: str = "neo4j"
     password: str = "password123"
 
+class MemoryAgentConfig(BaseModel):
+    """Procedural memory for one agent.
+
+    Attributes:
+        enabled: Whether this agent reads and writes memory at all.
+        learn_from_runs: Whether a validated run may propose a procedure. A
+            PHI-heavy agent (intake, voice) leaves this off and keeps only
+            user-scoped notes.
+        require_approval: Whether a proposed procedure must be approved before it
+            is injectable. Default True — learning must not silently change
+            behaviour.
+        task_types: Categories this agent can use, used to select procedures.
+        max_procedures: Cap on injectable procedures per recall.
+    """
+
+    enabled: bool = False
+    learn_from_runs: bool = False
+    require_approval: bool = True
+    task_types: list[str] = Field(default_factory=list)
+    max_procedures: int = 3
+
+
+class MemoryConfig(BaseModel):
+    """Procedural memory: reusable workflows, not conversation history.
+
+    Off by default, and closed on privacy: this framework handles patient data.
+
+    Attributes:
+        enabled: Master switch.
+        provider: Backend name. ``structured`` is implemented; ``mem0`` is
+            reserved and requires an embedder plus a vector store.
+        path: Database file for the structured provider.
+        allow_external_calls: Whether a provider may send data off-process.
+            Semantic backends need this; the structured one never does.
+        persist_phi: Whether procedures that look like patient data may be stored.
+        retention_days: How long a procedure stays readable.
+        max_procedures_per_agent: Cap on stored procedures per agent.
+        agents: Per-agent settings, keyed by agent name.
+    """
+
+    enabled: bool = False
+    provider: str = "structured"
+    path: str = "./data/memory.db"
+    allow_external_calls: bool = False
+    persist_phi: bool = False
+    retention_days: int = 365
+    max_procedures_per_agent: int = 200
+    timeout: float = 2.0
+    agents: dict[str, MemoryAgentConfig] = Field(default_factory=dict)
+
+
 class KnowledgeConfig(BaseModel):
     wiki: WikiConfig = Field(default_factory=WikiConfig)
     neo4j: Neo4jConfig = Field(default_factory=Neo4jConfig)
+    memory: MemoryConfig = Field(default_factory=MemoryConfig)
 
 
 class EvaluationRealtimeConfig(BaseModel):
@@ -218,6 +270,9 @@ class EvaluationLLMConfig(BaseModel):
     model_uri: str | None = None
     thresholds: dict[str, float] = Field(default_factory=dict)
     use_framework_credentials: bool = False
+    #: Store the judge's rationale alongside the score. Off by default: a
+    #: rationale paraphrases the reply, so it is patient-adjacent text.
+    log_rationale: bool = False
 
 
 class EvaluationOfflineConfig(BaseModel):

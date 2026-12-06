@@ -77,6 +77,48 @@ agents:
   document_retrieval:  { enabled: true }
   pdf_chat:            { enabled: true }
 
+# Procedural memory: reusable workflows and validated tool sequences, NOT
+# conversation history. Off by default and closed on privacy.
+#
+# Why not Mem0: Mem0 OSS requires an embedder and a vector store on every write
+# (even with infer=False) and retrieves by similarity. A procedure is looked up by
+# agent + task type + status, so it is stored structurally in SQLite instead —
+# no embedder, no vector store, nothing leaves the process.
+# See docs/memory.md.
+memory:
+
+  enabled: false              # master switch; opt in per agent below
+
+  provider: structured        # "mem0" is rejected: it cannot do procedural memory
+  path: ./data/memory.db
+
+  allow_external_calls: false # a semantic backend would need this; structured never calls out
+  persist_phi: false          # refuse procedures that look like patient data
+
+  retention_days: 365
+  max_procedures_per_agent: 200
+  timeout: 2.0
+
+  agents:
+
+    # An EHR retrieval agent benefits from learned tool sequences: the same
+    # patient-core → telecom → summary path recurs across requests.
+    ehr:
+      enabled: false          # set true once you have approved procedures to inject
+      learn_from_runs: false
+      require_approval: true  # nothing is injectable until a human approves it
+      task_types: [allergy-lookup, patient-core, contact-lookup, address-lookup]
+      max_procedures: 3
+
+    # Intake is PHI-heavy: it may keep user-scoped notes, but must never learn
+    # procedures from patient conversations.
+    intake:
+      enabled: false
+      learn_from_runs: false
+      require_approval: true
+      task_types: [summary]
+
+
 # Evaluation. One engine serves real-time and offline evaluation; the only
 # difference is where the evaluation event came from.
 #
@@ -155,4 +197,8 @@ evaluation:
     # Judge model URI. null -> MLFLOW_GENAI_JUDGE_DEFAULT_MODEL, else
     # openai:/gpt-4.1-mini.
     model_uri: null
+    # Store the judge's reasoning next to the score: a per-metric tag, plus
+    # rationales.json on offline runs. Off by default — a rationale paraphrases
+    # the reply, so it is patient-adjacent text.
+    log_rationale: true
 

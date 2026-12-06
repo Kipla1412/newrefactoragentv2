@@ -48,6 +48,11 @@ class ScorerSpec:
     requires_context: tuple[str, ...] = ()
     requires_trace: bool = False
     requires_config: tuple[str, ...] = ()
+    #: True when the metric judges *actions*: it needs tool spans in the trace.
+    #: With none, MLflow cannot see any steps and fails open — plan_quality
+    #: returned a vacuous 1.00 ("no plans to evaluate") for a turn that took no
+    #: action at all. Reporting nothing is better than reporting a false pass.
+    requires_tool_spans: bool = False
 
 
 #: Registry name -> scorer specification.
@@ -76,16 +81,25 @@ MLFLOW_SCORERS: dict[str, ScorerSpec] = {
     "task_completion": ScorerSpec(
         "TaskCompletion", requires_context=("expected_output",)
     ),
-    "plan_quality": ScorerSpec("PlanQuality", requires_trace=True),
-    "plan_adherence": ScorerSpec("PlanAdherence", requires_trace=True),
-    "step_efficiency": ScorerSpec("StepEfficiency", requires_trace=True),
+    "plan_quality": ScorerSpec(
+        "PlanQuality", requires_trace=True, requires_tool_spans=True
+    ),
+    "plan_adherence": ScorerSpec(
+        "PlanAdherence", requires_trace=True, requires_tool_spans=True
+    ),
+    "step_efficiency": ScorerSpec(
+        "StepEfficiency", requires_trace=True, requires_tool_spans=True
+    ),
     # Tool behaviour — needs the tool calls MLflow reads from a trace
-    "argument_correctness": ScorerSpec("ArgumentCorrectness", requires_trace=True),
+    "argument_correctness": ScorerSpec(
+        "ArgumentCorrectness", requires_trace=True, requires_tool_spans=True
+    ),
     # ToolCorrectness also needs the calls the run *should* have made, which come
     # from the case's expected_tool_calls.
     "tool_correctness": ScorerSpec(
         "ToolCorrectness",
         requires_trace=True,
+        requires_tool_spans=True,
         requires_context=("expected_tool_calls",),
     ),
 }

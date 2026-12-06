@@ -306,6 +306,52 @@ class TestJudgeCredentials:
         build_registry(self._config())
 
         assert os.environ["OPENAI_API_KEY"] == "framework-key"
+
+
+class TestJudgeRationale:
+    """Storing the judge's reasoning is opt-in, and reaches the tracker."""
+
+    @staticmethod
+    def _config(log_rationale: bool):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            mlflow_enabled=False,
+            mlflow_experiment_name="t",
+            mlflow_tracking_uri=None,
+            evaluation=SimpleNamespace(
+                enabled=True,
+                llm=SimpleNamespace(log_rationale=log_rationale),
+            ),
+        )
+
+    def test_off_by_default(self):
+        from types import SimpleNamespace
+
+        from evaluation.core.selection import MetricSelection
+
+        assert MetricSelection.log_rationale(SimpleNamespace()) is False
+        assert MetricSelection.log_rationale(self._config(False)) is False
+
+    def test_it_honours_the_configuration(self):
+        from evaluation.core.selection import MetricSelection
+
+        assert MetricSelection.log_rationale(self._config(True)) is True
+
+    def test_the_tracker_receives_the_flag(self):
+        from evaluation.composition import build_tracker
+
+        tracker = build_tracker(self._config(True))
+
+        assert tracker.logs_reasons is True
+        assert build_tracker(self._config(False)).logs_reasons is False
+
+    def test_an_explicit_override_wins(self):
+        from evaluation.composition import build_tracker
+
+        tracker = build_tracker(self._config(True), log_reasons=False)
+
+        assert tracker.logs_reasons is False
     def test_build_registry_is_closed_by_default(self):
         registry = build_registry()
 

@@ -137,3 +137,14 @@ class MetricSelection:
         llm = getattr(section, "llm", None) if section is not None else None
         thresholds = getattr(llm, "thresholds", None) or {}
         return dict(thresholds)
+
+    @classmethod
+    def log_rationale(cls, config: Any) -> bool:
+        """Whether the judge's rationale should be stored with the score.
+
+        Defaults to False: a rationale paraphrases the reply, so it is
+        patient-adjacent text and storing it is an explicit choice.
+        """
+        section = getattr(config, "evaluation", None)
+        llm = getattr(section, "llm", None) if section is not None else None
+        return bool(getattr(llm, "log_rationale", False))

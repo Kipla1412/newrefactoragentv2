@@ -169,9 +169,14 @@ def _print_compact(result) -> None:
                       for name, score in result.llm_scores.items())
     print(f"{status}  {result.case_id:12s} {result.checks_passed}/{result.checks_total} "
           f"checks  {result.duration_ms:7.0f}ms  {scores}  {result.answer[:50]!r}")
+    # What the agent did, in words: a score alone does not say how it got there.
+    print(f"        actions: {result.action_summary}")
     for check in result.checks:
         if not check["passed"]:
             print(f"        ✗ {check['name']}: {check['detail']}")
+    for name, reason in result.llm_reasons.items():
+        if name in result.llm_scores:
+            print(f"        · {name}: {reason}")
     if result.error:
         print(f"        ✗ error: {result.error}")
 

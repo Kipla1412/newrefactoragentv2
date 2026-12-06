@@ -196,26 +196,23 @@ class Session:
         return self.model_router.route(messages=messages)
 
     def _load_memory(self) -> str | None:
-        data_dir = get_data_dir()
-        data_dir.mkdir(parents=True, exist_ok=True)
-        path = data_dir / "user_memory.json"
+        """Return this user's stored notes, as a prompt fragment.
 
-        if not path.exists():
-            return None
+        Scoped. Previously this read one global ``user_memory.json`` and injected
+        it into every agent's prompt for every user — one user's notes reaching
+        another user's context, in a framework that handles patient data.
 
+        A user-scoped read only: procedures are handled by ``memory.manager``.
+        """
         try:
-            content = path.read_text(encoding="utf-8")
-            data = json.loads(content)
-            entries = data.get("entries")
-            if not entries:
-                return None
+            from memory.adapters.sqlite_user_memory import ScopedUserMemory
 
-            lines = ["User preferences and notes:"]
-            for key, value in entries.items():
-                lines.append(f"- {key}: {value}")
-
-            return "\n".join(lines)
-        except Exception:
+            store = ScopedUserMemory(get_data_dir() / "user_memory")
+            # memory is per user, not per agent, so the agent dimension is left
+            # open and every agent of this user sees the same notes.
+            return store.render(self.metadata.get("user_id"))
+        except Exception as exc:  # noqa: BLE001 - memory must never break a turn
+            logger.debug("User memory unavailable: %s", exc)
             return None
 
     def increment_turn(self) -> int:

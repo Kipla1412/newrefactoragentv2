@@ -159,6 +159,11 @@ def load_config(cwd: Path | None) -> Config:
                 "models": models_section,
                 "agents": agents_section,
                 "evaluation": agents_config.get("evaluation", {}) or {},
+                # Procedural memory lives in the same file, alongside evaluation.
+                "knowledge": {
+                    **(config_dict.get("knowledge") or {}),
+                    "memory": (agents_config.get("memory") or {}),
+                },
             })
         except ConfigError as e:
             logger.warning("Skipping invalid agents YAML: %s", e)

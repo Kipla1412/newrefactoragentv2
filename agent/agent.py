@@ -48,6 +48,9 @@ class Agent:
         # Reusable source of per-request instruction sets (skills). Injected so
         # tests — and alternative skill libraries — can be swapped in.
         self.skill_registry: SkillRegistry = skill_registry or default_skill_registry()
+        # Procedural memory, injected by the factory when configured. None is the
+        # default and a complete no-op: no recall, no capture.
+        self.memory_manager: Any | None = None
         # Real-time evaluation hook. Set by the evaluation composition root (or
         # the API bootstrap) to an EvaluationObserver. None in tests, CLI and
         # offline evaluation, which means no per-turn evaluation happens.
@@ -215,37 +218,52 @@ class Agent:
         started = time.perf_counter()
         final_response: str | None = None
         self._last_trace_id = None
+        # Actions taken this execution. The recorder owns the timing and the
+        # content-safe shape; the loop only says start/finish. Held on the
+        # instance because the loop body lives in _turn_events().
+        from evaluation.core.actions import ActionRecorder
 
-        # The root AGENT span lives here, not in run(): every custom agent
-        # overrides run(), so a root span there would leave their spans
-        # fragmented across several traces — and MLflow reads tool calls from the
-        # trace, which tool metrics then cannot see.
-        with agent_span(
-            name=self._evaluation_agent_name,
-            run_id=self._execution_run_id(),
-            execution_id=self.session.execution_id or "",
-            session_id=self.session.session_id,
-            agent_name=self._evaluation_agent_name,
-        ) as span:
-            self._last_trace_id = getattr(span, "trace_id", None)
+        self._actions = ActionRecorder()
 
-            try:
-                async for event in self._turn_events(max_turns):
-                    if event.type == AgentEventType.TEXT_COMPLETE:
-                        # Last one wins: a turn can emit several while iterating
-                        # through tool calls, and the final reply is the one to judge.
-                        final_response = event.data.get("content") or final_response
-                    yield event
-            finally:
-                # Runs on every exit, including the early return when no tools are
-                # called and the max-turns path. A GeneratorExit (client
-                # disconnect) leaves final_response as None, which is not
-                # evaluated.
-                self._schedule_real_time_evaluation(
-                    self._current_user_input(),
-                    final_response,
-                    (time.perf_counter() - started) * 1000,
-                )
+        # Procedures recalled for this turn only. Cleared when the block exits, so
+        # one request's memory can never leak into the next.
+        with self.use_memory():
+            # The root AGENT span lives here, not in run(): every custom agent
+            # overrides run(), so a root span there would leave their spans
+            # fragmented across several traces — and MLflow reads tool calls from
+            # the trace, which tool metrics then cannot see.
+            with agent_span(
+                name=self._evaluation_agent_name,
+                run_id=self._execution_run_id(),
+                execution_id=self.session.execution_id or "",
+                session_id=self.session.session_id,
+                agent_name=self._evaluation_agent_name,
+            ) as span:
+                self._last_trace_id = getattr(span, "trace_id", None)
+
+                try:
+                    async for event in self._turn_events(max_turns):
+                        if event.type == AgentEventType.TEXT_COMPLETE:
+                            # Last one wins: a turn can emit several while
+                            # iterating through tool calls, and the final reply is
+                            # the one to judge.
+                            final_response = (
+                                event.data.get("content") or final_response
+                            )
+                        yield event
+                finally:
+                    # Runs on every exit, including the early return when no tools
+                    # are called and the max-turns path. A GeneratorExit (client
+                    # disconnect) leaves final_response as None, which is not
+                    # evaluated.
+                    self._schedule_real_time_evaluation(
+                        self._current_user_input(),
+                        final_response,
+                        (time.perf_counter() - started) * 1000,
+                    )
+                    # Learning, if enabled. Scheduled, never awaited: a memory
+                    # failure cannot affect the turn that produced it.
+                    self._schedule_memory_capture()
 
     def _current_user_input(self) -> str:
         """The most recent user message, i.e. the input being evaluated."""
@@ -423,6 +441,9 @@ class Agent:
                 with tool_span(
                     tool_name=tool_call.name, arguments=tool_call.arguments
                 ) as tspan:
+                    action_started = self._actions.start(
+                        tool_call.name, tool_call.arguments
+                    )
                     invocation_task = asyncio.create_task(
                         self.session.tool_registry.invoke(
                             tool_call.name,
@@ -456,6 +477,9 @@ class Agent:
                     # Records success plus a content-safe result summary, so tool
                     # behaviour is auditable without storing patient data.
                     finish_tool_span(tspan, result)
+                    self._actions.finish(
+                        action_started, tool_call.name, tool_call.arguments, result
+                    )
 
                 logger.debug(
                     "Tool call finished",
@@ -514,6 +538,85 @@ class Agent:
             or self.session.agent_name
             or self.__class__.__name__
         )
+
+    def _schedule_memory_capture(self) -> None:
+        """Offer this run's actions to memory, without learning from every call.
+
+        Never raises and never blocks: ``MemoryManager.record`` decides whether the
+        run qualifies (at least two successful, distinct tool calls) and applies
+        policy. A turn with no tool calls — or a failed one — teaches nothing.
+        """
+        manager = getattr(self, "memory_manager", None)
+        if manager is None:
+            return
+
+        try:
+            actions = tuple(getattr(self, "_actions", None) or ())
+            if not actions:
+                return
+
+            manager.record(
+                agent_id=self._evaluation_agent_name,
+                actions=actions,
+                task_type=self._memory_task_type(),
+                user_id=self._memory_user_id(),
+                source_id=getattr(self.session, "execution_id", None),
+            )
+        except Exception as exc:  # noqa: BLE001 - memory is best-effort
+            logger.debug("Memory capture was not scheduled: %s", exc)
+
+    @contextmanager
+    def use_memory(self) -> Iterator[None]:
+        """Recall this agent's procedures into the system prompt for one turn.
+
+        The scoping mirrors :meth:`use_skill`: whatever was injected before is
+        restored on exit — including when the block raises — so a recalled
+        procedure cannot leak into a later request or a concurrent agent.
+
+        A no-op when memory is not configured, which is the default.
+        """
+        manager = getattr(self, "memory_manager", None)
+        if manager is None or not self.session.context_manager:
+            yield
+            return
+
+        previous = self.session.context_manager.memory_instructions
+        try:
+            recall = manager.recall(
+                agent_id=self._evaluation_agent_name,
+                user_id=self._memory_user_id(),
+                task_type=self._memory_task_type(),
+            )
+            if recall.injected:
+                logger.debug(
+                    "Procedures recalled",
+                    extra={
+                        "fields": {
+                            "agent": self._evaluation_agent_name,
+                            "count": len(recall.procedures),
+                        }
+                    },
+                )
+                self.session.context_manager.set_memory_instructions(recall.text)
+            yield
+        finally:
+            self.session.context_manager.set_memory_instructions(previous)
+
+    def _memory_user_id(self) -> str | None:
+        """The requesting user, for user-scoped memory isolation."""
+        return getattr(self.session, "metadata", {}).get("user_id")
+
+    def _memory_task_type(self) -> str:
+        """The task category used to select procedures.
+
+        Config-driven rather than inferred: a wrong guess would inject procedures
+        for the wrong task, which is worse than injecting none.
+        """
+        manager = getattr(self, "memory_manager", None)
+        if manager is None:
+            return ""
+        task_types = manager.policy.task_types(self._evaluation_agent_name)
+        return task_types[0] if task_types else ""
 
     def _schedule_real_time_evaluation(
         self,
@@ -587,6 +690,11 @@ class Agent:
         trace_id = getattr(self, "_last_trace_id", None)
         if trace_id:
             metadata["mlflow_trace_id"] = trace_id
+        # What the agent actually did, so a result reads as a narrative rather
+        # than a bare score.
+        actions = getattr(self, "_actions", None)
+        if actions:
+            metadata["actions"] = actions.as_dicts()
 
         return EvaluationContext(
             agent_name=self._evaluation_agent_name,

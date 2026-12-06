@@ -43,6 +43,11 @@ class ContextManager:
     # message. Matches the "# Section" style used by prompts.system.
     SKILL_SECTION_HEADER = "# Active Skill"
 
+    # Heading for recalled procedures. Injected the same way as a skill — into
+    # the system message — so memory never adds a conversation turn and never
+    # duplicates history.
+    MEMORY_SECTION_HEADER = "## Known procedures"
+
     def __init__(
         self,
         config: Config,
@@ -53,6 +58,9 @@ class ContextManager:
         self._default_system_prompt = get_system_prompt(config, "", user_memory, tools)
         self._system_prompt = None
         self._skill_instructions: str | None = None
+        # Recalled procedures for the current request only. Cleared by the agent
+        # when the turn ends, so nothing leaks into a later turn.
+        self._memory_instructions: str | None = None
         self.config = config
         self._model_name = self.config.model_name
         self._messages: list[MessageItem] = []
@@ -139,6 +147,12 @@ class ContextManager:
             parts.append(
                 f"{self.SKILL_SECTION_HEADER}\n\n{self._skill_instructions.strip()}"
             )
+
+        # Recalled procedures, already rendered by memory.injector. Appended after
+        # the skill so a procedural workflow is read as operational guidance for
+        # the activated skill rather than replacing it.
+        if self._memory_instructions and self._memory_instructions.strip():
+            parts.append(self._memory_instructions.strip())
 
         combined = "\n\n".join(part for part in parts if part and part.strip())
         return combined or None
@@ -268,6 +282,29 @@ I'll continue with the REMAINING tasks only, starting from where we left off."""
         skill was activated.
         """
         self._skill_instructions = None
+
+    # ------------------------------------------------------------------
+    # Recalled procedures
+    # ------------------------------------------------------------------
+
+    @property
+    def memory_instructions(self) -> str | None:
+        """The procedures currently injected, if any."""
+        return self._memory_instructions
+
+    def set_memory_instructions(self, text: str | None) -> None:
+        """Set the recalled procedures for this request.
+
+        Args:
+            text: A rendered section (see ``memory.injector``), or None to clear.
+        """
+        if text is not None and not text.strip():
+            text = None
+        self._memory_instructions = text
+
+    def clear_memory_instructions(self) -> None:
+        """Remove recalled procedures, leaving everything else untouched."""
+        self._memory_instructions = None
 
     @contextmanager
     def use_skill(self, instructions: str) -> Iterator[None]:

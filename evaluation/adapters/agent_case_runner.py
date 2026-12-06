@@ -19,6 +19,7 @@ from agent.events import AgentEventType, AgentType
 from agent.session import Session
 from config.config import Config
 from customagents.factory import AgentFactory
+from evaluation.core.actions import ActionRecorder
 from evaluation.core.dataset import EvalCase
 from evaluation.core.models import EvaluationContext, EvaluationMode
 from utils.logging_config import get_logger
@@ -109,6 +110,7 @@ class AgentCaseRunner:
         started = time.monotonic()
 
         session = self._session_factory(self._config)
+        actions = ActionRecorder()
         greeting: str | None = None
         answers: list[str] = []
         tool_calls: set[str] = set()
@@ -116,6 +118,7 @@ class AgentCaseRunner:
         ended = False
         error: str | None = None
         history_turns = 0
+        pending_actions: dict[str, tuple] = {}
 
         try:
             agent = AgentFactory.create(self._agent_type, self._config, session)
@@ -163,6 +166,26 @@ class AgentCaseRunner:
                         name = event.data.get("name")
                         if name:
                             tool_calls.add(str(name))
+                            # The action record also needs the outcome and the
+                            # duration, which only the companion event carries.
+                            action_started = actions.start(
+                                str(name), event.data.get("arguments")
+                            )
+                            pending_actions[str(event.data.get("call_id") or name)] = (
+                                action_started,
+                                str(name),
+                                event.data.get("arguments"),
+                            )
+                    elif kind == AgentEventType.TOOL_CALL_COMPLETE:
+                        key = str(event.data.get("call_id") or event.data.get("name"))
+                        pending = pending_actions.pop(key, None)
+                        if pending is not None:
+                            actions.finish(
+                                pending[0],
+                                pending[1],
+                                pending[2],
+                                event.data.get("result"),
+                            )
 
                 answers.append("".join(deltas).strip() or (final_text or "").strip())
 
@@ -207,6 +230,7 @@ class AgentCaseRunner:
                 "answer": answer,
                 "history_turns": history_turns,
                 "event_count": event_count,
+                "actions": actions.as_dicts(),
                 "expected_output": case.expected_output,
                 # A list, not a tuple: MLflow's expectation mapper only converts
                 # expected tool calls when the value is a list.
