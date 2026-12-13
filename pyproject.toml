@@ -33,6 +33,8 @@ dependencies = [
     "pypdf",
     "pymupdf",
     "deepeval>=4.3.2",
+    "modal>=1.7.0",
+    "gradio>=6.33.0",
 ]
 
 [build-system]

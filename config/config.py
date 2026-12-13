@@ -320,7 +320,80 @@ class EvaluationSection(BaseModel):
     llm: EvaluationLLMConfig = Field(default_factory=EvaluationLLMConfig)
 
 
+class EndoscopyVQASection(BaseModel):
+    """Vision question answering for the endoscopy tools.
+
+    Sending an endoscopic frame to a hosted vision model discloses patient
+    imagery, so it is off by default and guarded by an explicit flag rather than
+    a silent fallback.
+    """
+
+    enabled: bool = Field(
+        False,
+        description="Run VQA at all. Effective only when external calls are allowed.",
+    )
+    model: str | None = Field(
+        None,
+        description=(
+            "Vision model. None resolves to the framework vision model "
+            "(VISION_MODEL_NAME / the main model) and, if unset, gpt-4o-mini."
+        ),
+    )
+    max_images: int = Field(
+        2,
+        gt=0,
+        le=8,
+        description="Maximum images per request (original + segmentation overlay).",
+    )
+    allow_external_calls: bool = Field(
+        False,
+        description=(
+            "Permit sending images to an external vision provider. Keep False until "
+            "the provider's data-processing terms cover patient imagery."
+        ),
+    )
+    timeout: float = Field(
+        60.0,
+        gt=0,
+        description="Per-request timeout in seconds for the vision call.",
+    )
+
+    def resolved_model(self, config: "Config") -> str:
+        """Explicit model, else the framework vision model, else ``gpt-4o-mini``."""
+        return self.model or getattr(config, "vision_model_name", None) or "gpt-4o-mini"
+
+    def external_calls_allowed(self) -> bool:
+        """Whether a vision call may leave the process."""
+        return bool(self.enabled and self.allow_external_calls)
+
+    def ensure_external_calls_allowed(self) -> None:
+        """Refuse explicitly rather than degrade silently.
+
+        Must be called before any external request is attempted.
+
+        Raises:
+            PermissionError: when VQA is disabled or external calls are not allowed.
+        """
+        if not self.enabled:
+            raise PermissionError(
+                "Endoscopy VQA is disabled (endoscopy.vqa.enabled=false)."
+            )
+        if not self.allow_external_calls:
+            raise PermissionError(
+                "Endoscopy VQA would send patient images to an external vision "
+                "provider, which is disabled. Set endoscopy.vqa.allow_external_calls=true "
+                "only once the provider's data-processing agreement covers patient imagery."
+            )
+
+
+class EndoscopySection(BaseModel):
+    """Configuration for the endoscopy usecase."""
+
+    vqa: EndoscopyVQASection = Field(default_factory=EndoscopyVQASection)
+
+
 class Config(BaseModel):
+
     
     model: ModelConfig = Field(default_factory=ModelConfig)
     cwd: Path = Field(default_factory=Path.cwd)
@@ -342,6 +415,9 @@ class Config(BaseModel):
     user_instructions: str | None = None
 
     knowledge: KnowledgeConfig = Field(default_factory=KnowledgeConfig)
+
+    endoscopy: EndoscopySection = Field(default_factory=EndoscopySection)
+
 
     models: ModelsSection = Field(default_factory=ModelsSection)
     agents: AgentsSection = Field(default_factory=AgentsSection)

@@ -12,6 +12,7 @@ Architecture and operations notes for this framework.
 | [skills.md](skills.md) | Reusable per-request instruction sets and how an agent activates one |
 | [evaluation.md](evaluation.md) | The shared evaluation engine: layers, real-time + offline modes, metric registry, MLflow DeepEval scorers, the PHI gate |
 | [memory.md](memory.md) | Procedural memory: reusable workflows and validated tool sequences, why Mem0 was not used, isolation and privacy |
+| [endoscopy.md](endoscopy.md) | **Operations guide** — the endoscopy triage pipeline: one-time Modal setup, the 11-step sandbox call path, verifying real weights vs fallback, troubleshooting |
 | [logging.md](logging.md) | The reusable logging layer: configuration, structured output, PHI/secret safety |
 
 ## Quick route map

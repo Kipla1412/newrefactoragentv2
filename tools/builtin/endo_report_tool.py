@@ -1,0 +1,168 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from config.config import Config
+from sandbox.modal_runner import run_in_modal_sandbox_async
+from tools.base import Tool, ToolInvocation, ToolKind, ToolResult
+
+
+class EndoReportParams(BaseModel):
+    gpu: str | None = Field(
+        default="T4",
+        description="Modal GPU type, e.g. 'T4'. Pass None to run on CPU (no GPU billing).",
+    )
+    case_id: str = Field(
+        default="END-001",
+        description="Identifier for the endoscopy frame or study",
+    )
+    classification: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Output metadata or summary from EndoClassifyTool",
+    )
+    detections: list[dict[str, Any]] = Field(
+        default_factory=list,
+        description="Detected lesion items from EndoDetectTool",
+    )
+    segmentation: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Segmentation summary from EndoSegmentTool",
+    )
+    segmentation_status: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "Outcome of the segmentation stage, e.g. {'status': 'checkpoint_missing'}. "
+            "Used to say 'Not assessed' instead of implying zero coverage."
+        ),
+    )
+    vqa_notes: list[str] = Field(
+        default_factory=list,
+        description="Visual question answering notes from EndoVQATool",
+    )
+
+
+def _segmentation_line(
+    segmentation: dict[str, Any] | None,
+    segmentation_status: dict[str, Any] | None,
+) -> str:
+    """One report line describing segmentation.
+
+    A missing mask is **not** zero coverage. Only a stage that actually ran may
+    state a percentage; everything else says "Not assessed" with the reason, so a
+    reader cannot mistake absence of evidence for evidence of absence.
+    """
+    info = segmentation or {}
+    status = segmentation_status or {}
+    state = status.get("status") or info.get("inference_status") or "not_performed"
+
+    produced = info.get("mask_produced") is True or state == "ok"
+    if not produced:
+        return f"- **Segmentation:** Not assessed (`{state}`)"
+
+    coverage = info.get("coverage_percent", 0.0)
+    pixels = info.get("mask_pixels", 0)
+    regions = info.get("num_regions")
+    region_note = f", {regions} region(s)" if regions is not None else ""
+    return f"- **Segmentation Coverage:** {coverage}% ({pixels} px{region_note})"
+
+
+def _build_report_script(payload: dict[str, Any]) -> str:
+    encoded_payload = json.dumps(payload)
+    segmentation_line = _segmentation_line(
+        payload.get("segmentation"), payload.get("segmentation_status")
+    )
+    return f"""
+import json
+
+DATA = json.loads({encoded_payload!r})
+SEGMENTATION_LINE = {segmentation_line!r}
+
+cls_info = DATA.get("classification") or {{}}
+dets = DATA.get("detections") or []
+seg_info = DATA.get("segmentation") or {{}}
+vqa_notes = DATA.get("vqa_notes") or []
+
+pred_label = cls_info.get("predicted_label", "Unknown")
+confidence = cls_info.get("confidence", 0.0)
+specialist_flag = bool(
+    cls_info.get("requires_specialist_review", False)
+    or pred_label in {{"Adenoma", "Cancer"}}
+    or len(dets) > 0
+)
+
+priority = "HIGH" if pred_label in {{"Adenoma", "Cancer"}} else ("MEDIUM" if len(dets) > 0 or specialist_flag else "ROUTINE")
+
+lines = [
+    f"# Endoscopy Triage Summary — {{DATA.get('case_id', 'END-001')}}",
+    f"- **Triage Priority:** {{priority}}",
+    f"- **Specialist Review Required:** {{'Yes' if specialist_flag else 'No'}}",
+    f"- **Classification:** {{pred_label}} (confidence={{confidence}})",
+    f"- **Candidate Detections:** {{len(dets)}}",
+    SEGMENTATION_LINE,
+]
+
+if dets:
+    lines.append("## Detected Regions")
+    for i, item in enumerate(dets, start=1):
+        lines.append(
+            f"{{i}}. {{item.get('label', 'lesion')}} — conf={{item.get('confidence', 'n/a')}}, bbox={{item.get('bbox', [])}}"
+        )
+
+if vqa_notes:
+    lines.append("## VQA Notes")
+    for note in vqa_notes:
+        lines.append(f"- {{note}}")
+
+report_md = "\\n".join(lines)
+
+with open("/workspace/result.json", "w") as f:
+    json.dump({{
+        "case_id": DATA.get("case_id", "END-001"),
+        "priority": priority,
+        "requires_specialist_review": specialist_flag,
+        "report_markdown": report_md,
+    }}, f)
+"""
+
+
+class EndoReportTool(Tool):
+    name = "endo_report"
+    description = (
+        "Synthesize classification, detection, segmentation, and VQA findings into "
+        "a structured endoscopy triage report inside a Modal sandbox."
+    )
+    kind = ToolKind.READ
+    schema = EndoReportParams
+
+    def __init__(self, config: Config) -> None:
+        super().__init__(config)
+
+    async def execute(self, invocation: ToolInvocation) -> ToolResult:
+        params = EndoReportParams(**invocation.params)
+        payload = {
+            "case_id": params.case_id,
+            "classification": params.classification,
+            "detections": params.detections,
+            "segmentation": params.segmentation,
+            "segmentation_status": params.segmentation_status,
+            "vqa_notes": params.vqa_notes,
+        }
+        script_code = _build_report_script(payload)
+
+        try:
+            data: dict[str, Any] = await run_in_modal_sandbox_async(
+                script_code=script_code,
+                image_path=None,
+                gpu=params.gpu,
+                pip_packages=["numpy"],
+            )
+        except Exception as exc:
+            return ToolResult.error_result(f"EndoReportTool failed: {exc}")
+
+        return ToolResult.success_result(
+            data["report_markdown"],
+            metadata=data,
+        )
