@@ -6,20 +6,29 @@ from utils.logging_config import get_logger
 
 logger = get_logger(__name__)
 
-config = Config()
+config: Config | None = None
+jwks_client: PyJWKClient | None = None
 
-jwks_client = PyJWKClient(config.iam_jwks_url)
+
+def _get_auth_client() -> tuple[Config, PyJWKClient]:
+    global config, jwks_client
+    if config is None:
+        config = Config()
+    if jwks_client is None:
+        jwks_client = PyJWKClient(config.iam_jwks_url)
+    return config, jwks_client
 
 
 def decode_token(token: str):
     try:
-        signing_key = jwks_client.get_signing_key_from_jwt(token)
+        cfg, client = _get_auth_client()
+        signing_key = client.get_signing_key_from_jwt(token)
         
         return jwt.decode(
             token,
             signing_key.key,
-            audience=config.iam_issuer,
-            issuer=config.iam_issuer,
+            audience=cfg.iam_issuer,
+            issuer=cfg.iam_issuer,
             algorithms=["EdDSA", "RS256"],  # EdDSA first since that's what your JWKS uses
             options={"verify_aud": True},
         )

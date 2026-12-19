@@ -88,6 +88,7 @@ async def lifespan(app: FastAPI):
     yield
 
     logger.info("Shutting down runtime")
+    await app.state.session_manager.shutdown()
 
 # Create FastAPI application
 def create_app(state: RuntimeState):

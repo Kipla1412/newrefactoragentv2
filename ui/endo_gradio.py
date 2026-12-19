@@ -30,6 +30,11 @@ from tools.builtin.endo_classify_tool import EndoClassifyTool
 from tools.builtin.endo_detect_tool import EndoDetectTool
 from tools.builtin.endo_segment_tool import EndoSegmentTool
 from tools.builtin.endo_vqa_tool import EndoVQATool
+from tools.builtin.endo_report_tool import EndoReportTool
+from dataclasses import asdict
+
+from customagents.endoscopy.evidence import EvidenceBuilder, render_summary
+from customagents.endoscopy.endo_triage_workflow import _is_degraded
 
 #: Human labels for the classifier's fixed output order.
 CLASS_LABELS = ("Adenoma", "Cancer", "Normal", "Polyp")
@@ -112,9 +117,9 @@ async def _run(
     detect and therefore has to wait for it.
     """
     if not image_path:
-        return None, {}, "Upload an endoscopy frame first.", "", "", None, None
+        return None, {}, "Upload an endoscopy frame first.", "", "", None, None, None, None
     if not do_detect and not do_classify:
-        return None, {}, "Select at least one tool.", "", "", None, None
+        return None, {}, "Select at least one tool.", "", "", None, None, None, None
 
     config = Config()
     cwd = pathlib.Path.cwd()
@@ -164,9 +169,9 @@ async def _run(
                 f"segment: {seg.metadata['mask_pixels']} px, "
                 f"{seg.metadata['coverage_percent']}% coverage, "
                 f"{seg.metadata['num_regions']} region(s), "
-                f"threshold={seg.metadata['threshold']} "
-                f"({seg.metadata['threshold_source']}), "
-                f"preprocessing_verified={seg.metadata['preprocessing_verified']}"
+                f"threshold={seg.metadata.get('threshold')} "
+                f"({seg.metadata.get('threshold_source')}), "
+                f"preprocessing_verified={seg.metadata.get('preprocessing_verified')}"
             )
         else:
             notes_prefix = (
@@ -228,6 +233,7 @@ async def _run(
                 notes.append(f"classify: cropped to detection bbox {bbox}")
 
     vqa_answer: str | None = None
+    vqa_metadata: dict[str, Any] | None = None
     if do_vqa:
         # Explicit, per-run consent: the gate is enabled only for this request and
         # only when the operator ticks the box.
@@ -248,9 +254,54 @@ async def _run(
                 evidence=evidence,
             )
         )
+        vqa_metadata = vqa.metadata
         vqa_answer = vqa.metadata.get("answer") or (
             f"**VQA {vqa.metadata.get('vqa_status')}** — {vqa.error}"
         )
+
+    # Evidence summary: statuses only, never raw metadata and never the image
+    # path, so the panel cannot leak sensitive values.
+    builder = EvidenceBuilder(
+        image_id=pathlib.Path(image_path).stem, image_path=None
+    )
+    for stage, key in (("detection", "detect"), ("classification", "classify")):
+        result = outcome.get(key)
+        builder.add(
+            stage,
+            result.metadata if result is not None and getattr(result, "success", False) else None,
+        )
+    builder.add("segmentation", seg_metadata, skipped=not do_segment)
+    builder.add("vqa", vqa_metadata, skipped=not do_vqa)
+    ui_bundle = builder.build()
+    # Reuse the workflow's own definition rather than re-deriving it here; the UI
+    # does not run a report stage, so it passes report_ok=True.
+    ui_bundle.degraded = _is_degraded(ui_bundle, True)
+    evidence_md = render_summary(ui_bundle)
+
+    det_meta = (outcome.get("detect").metadata
+                if outcome.get("detect") is not None and outcome["detect"].success else {})
+    cls_meta = (outcome.get("classify").metadata
+                if outcome.get("classify") is not None and outcome["classify"].success else {})
+    report_notes: list[str] = []
+    if vqa_metadata and vqa_metadata.get("vqa_status") not in (None, "ok"):
+        report_notes.append(f"VQA {vqa_metadata.get('vqa_status')}")
+
+    report = await EndoReportTool(config).execute(invocation(
+        classification=cls_meta,
+        classification_status={
+            "status": "ok" if cls_meta else cls_meta.get("inference_status", "failed")},
+        detection_status={
+            "status": "ok" if det_meta else "failed"},
+        detections=det_meta.get("detections") or [],
+        segmentation=seg_metadata or {},
+        segmentation_status={
+            "status": "ok" if seg_metadata else ("skipped" if not do_segment else "failed")},
+        contradictions=[asdict(item) for item in ui_bundle.contradictions],
+        degraded=bool(ui_bundle.degraded),
+        vqa_notes=report_notes,
+    ))
+    report_md = (report.metadata.get("report_markdown") if report.success
+                 else f"**Report unavailable** — {report.error}")
 
     verdict = _verdict(outcome, probabilities)
     return (
@@ -261,6 +312,8 @@ async def _run(
         json.dumps(raw, indent=2, default=str),
         seg_overlay,
         vqa_answer,
+        evidence_md,
+        report_md,
     )
 
 
@@ -376,11 +429,14 @@ def build_demo() -> gr.Blocks:
                 probabilities = gr.Label(label="Classification", num_top_classes=4)
                 seg_overlay = gr.Image(label="Segmentation overlay", height=320)
                 vqa_answer = gr.Markdown(label="VQA answer")
+                evidence_panel = gr.Markdown(label="Evidence summary")
+                report_panel = gr.Markdown(label="Triage report")
                 verdict = gr.Markdown()
                 notes = gr.Textbox(label="Run notes", lines=4)
                 raw = gr.Code(label="Raw metadata", language="json", lines=10)
 
-        outputs = [annotated, probabilities, verdict, notes, raw, seg_overlay, vqa_answer]
+        outputs = [annotated, probabilities, verdict, notes, raw, seg_overlay, vqa_answer,
+           evidence_panel, report_panel]
 
         run.click(
             lambda path, device, detect, classify, names, crop_box, segment, q, vqa_on, external: asyncio.run(

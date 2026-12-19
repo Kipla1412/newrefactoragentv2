@@ -83,13 +83,6 @@ def apply_framework_credentials(config: Any = None) -> bool:
             logger.info("Evaluation judge now uses the framework credentials")
     return changed
 
-    if changed:
-        logger.info(
-            "Evaluation judge now uses the framework credentials",
-            extra={"fields": {"base_url_set": bool(base_url)}},
-        )
-    return changed
-
 
 def build_registry(
     config: Any = None,

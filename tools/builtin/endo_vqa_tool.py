@@ -88,12 +88,58 @@ def _encode_image(path: str | Path) -> str | None:
         return None
 
 
+#: Provider-facing allow-list. Anything not named here (weight paths, device,
+#: inference implementation details, internal ids, latency) stays local.
+_SAFE_FIELDS = {
+    "detection": ("inference_status", "count", "detections"),
+    "classification": (
+        "inference_status", "predicted_label", "predicted_class_index",
+        "confidence", "probabilities", "label_source", "requires_specialist_review",
+    ),
+    "segmentation": (
+        "inference_status", "mask_pixels", "coverage_percent", "mask_bbox", "num_regions",
+    ),
+    "vqa": (),
+}
+
+_SAFE_DETECTION_FIELDS = ("label", "class_id", "confidence", "bbox")
+
+
+def _sanitize_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
+    """Strip everything an external vision provider does not need.
+
+    Removes ``weight_path``, checkpoint paths, device, latency and any other
+    provenance or internal field, so enabling the gate cannot leak local paths or
+    implementation detail.
+    """
+    safe: dict[str, Any] = {}
+    for stage, allowed in _SAFE_FIELDS.items():
+        stage_data = (evidence or {}).get(stage)
+        if not isinstance(stage_data, dict):
+            continue
+        entry: dict[str, Any] = {}
+        for key in allowed:
+            if key not in stage_data:
+                continue
+            if key == "detections" and isinstance(stage_data[key], list):
+                entry[key] = [
+                    {k: d.get(k) for k in _SAFE_DETECTION_FIELDS if k in d}
+                    for d in stage_data[key]
+                    if isinstance(d, dict)
+                ]
+            else:
+                entry[key] = stage_data[key]
+        if entry:
+            safe[stage] = entry
+    return safe
+
+
 def _evidence_text(evidence: dict[str, Any]) -> str:
-    """Structured, bounded rendering of tool results. Never includes image data."""
+    """Structured, bounded rendering of sanitized tool results."""
     try:
-        rendered = json.dumps(evidence or {}, indent=1, default=str)
+        rendered = json.dumps(_sanitize_evidence(evidence), indent=1, default=str)
     except Exception:
-        rendered = str(evidence)[:MAX_EVIDENCE_CHARS]
+        rendered = "{}"
     return rendered[:MAX_EVIDENCE_CHARS]
 
 

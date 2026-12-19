@@ -17,6 +17,8 @@ enhancement are best-effort, because a report is still useful without them.
 
 from __future__ import annotations
 
+from dataclasses import asdict
+
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +30,11 @@ from tools.builtin.endo_enhance_tool import EndoEnhanceTool
 from tools.builtin.endo_report_tool import EndoReportTool
 from tools.builtin.endo_segment_tool import EndoSegmentTool
 from tools.builtin.endo_vqa_tool import EndoVQATool
+from customagents.endoscopy.evidence import (
+    EvidenceBuilder,
+    detect_contradictions,
+    render_summary,
+)
 from utils.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -36,9 +43,35 @@ logger = get_logger(__name__)
 HIGH_PRIORITY_LABELS = frozenset({"Adenoma", "Cancer"})
 
 
+def _is_degraded(bundle: Any, report_ok: bool) -> bool:
+    """Whether any required stage failed or was unavailable.
+
+    Skipped optional stages (segmentation/VQA not attempted) are not degradation.
+    """
+    stages = bundle.stages
+    for name in ("detection", "classification"):
+        stage = stages.get(name)
+        if stage is None or stage.status != "ok":
+            return True
+    segmentation = stages.get("segmentation")
+    if segmentation is not None and segmentation.status not in {"ok", "skipped"}:
+        return True
+    return not report_ok
+
+
 async def _call(tool: Any, cwd: Path, **params: Any) -> ToolResult:
-    """Invoke a builtin tool with the framework's own invocation type."""
-    return await tool.execute(ToolInvocation(params=params, cwd=cwd))
+    """Invoke a builtin tool, converting an unexpected raise into an error result.
+
+    Tools normally return ``error_result``; an exception must not skip the caller's
+    best-effort handling and abort the whole case.
+    """
+    try:
+        return await tool.execute(ToolInvocation(params=params, cwd=cwd))
+    except Exception as exc:  # noqa: BLE001 - reported to the caller as a failure
+        return ToolResult.error_result(
+            f"{type(tool).__name__} raised: {exc}",
+            metadata={"inference_status": "failed", "error": str(exc)},
+        )
 
 
 async def run_endo_triage(
@@ -80,35 +113,52 @@ async def run_endo_triage(
     if not image.is_file():
         raise FileNotFoundError(f"Endoscopy image not found: {image}")
 
-    payload: dict[str, Any] = {"case_id": case_id}
+    # The image stem is the identifier the tools derive by convention.
+    payload: dict[str, Any] = {"case_id": case_id, "image_id": image.stem}
 
-    # 1. Detection is the entry point: it says whether there is anything to look at.
+    # 1. Detection. A failure is recorded, not fatal: classification, segmentation
+    #    and VQA can still run without it.
     detection = await _call(
         EndoDetectTool(config), cwd, image_path=str(image), gpu=gpu
     )
-    if not detection.success:
-        raise RuntimeError(f"Detection failed: {detection.error}")
-    payload["detections"] = detection.metadata
+    payload["detection"] = detection.metadata or {}
+    if detection.success:
+        payload["detections"] = detection.metadata
+        payload["detection_status"] = {"status": "ok"}
+        detections = detection.metadata.get("detections") or []
+    else:
+        payload["detections"] = {}
+        detections = []
+        payload["detection_status"] = {
+            "status": (detection.metadata or {}).get("inference_status", "failed"),
+            "error": detection.error,
+        }
+        logger.warning("Detection unavailable: %s", detection.error)
 
-    detections = detection.metadata.get("detections") or []
-
-    # 2. Classification of the whole frame. A bbox is taken from the most
-    #    confident detection when one exists, so the classifier looks at the lesion
-    #    rather than the background.
+    # 2. Classification. Independent apart from the optional crop, which simply
+    #    falls back to the whole frame when detection produced no box.
     bbox = _best_bbox(detections)
     classification = await _call(
         EndoClassifyTool(config), cwd, image_path=str(image), bbox=bbox, gpu=gpu
     )
-    if not classification.success:
-        raise RuntimeError(f"Classification failed: {classification.error}")
-    payload["classification"] = classification.metadata
-
-    label = classification.metadata.get("predicted_label")
-    needs_review = bool(classification.metadata.get("requires_specialist_review"))
+    payload["classification"] = classification.metadata or {}
+    if classification.success:
+        label = classification.metadata.get("predicted_label")
+        needs_review = bool(classification.metadata.get("requires_specialist_review"))
+    else:
+        label = None
+        needs_review = True
+        payload["classification_status"] = {
+            "status": (classification.metadata or {}).get("inference_status", "failed"),
+            "error": classification.error,
+        }
+        logger.warning("Classification unavailable: %s", classification.error)
 
     # 3. Segmentation and VQA only make sense where something was found.
     vqa_notes: list[str] = []
-    if detections or bbox:
+    # VQA is useful even with a classifier-only or detector-only result, so the
+    # guard also accepts a successful classification.
+    if detections or bbox or classification.success:
         segmentation = await _call(
             EndoSegmentTool(config), cwd, image_path=str(image), bbox=bbox, gpu=gpu
         )
@@ -133,9 +183,16 @@ async def run_endo_triage(
             question=question,
             bbox=bbox,
             gpu=gpu,
+            evidence={
+                "detection": detection.metadata,
+                "classification": classification.metadata,
+                **({"segmentation": payload["segmentation"]} if "segmentation" in payload else {}),
+            },
         )
+        # Stored even on failure so the bundle can report why (blocked, failed)
+        # instead of collapsing every outcome to "absent".
+        payload["vqa"] = vqa.metadata
         if vqa.success:
-            payload["vqa"] = vqa.metadata
             vqa_notes.extend(vqa.metadata.get("notes") or [])
         else:
             logger.warning("VQA skipped: %s", vqa.error)
@@ -151,27 +208,61 @@ async def run_endo_triage(
         else:
             logger.warning("Enhancement skipped: %s", enhanced.error)
 
+    # Evidence is assembled before the report so the report can render
+    # contradictions and degraded state without re-running detection.
+    builder = EvidenceBuilder(case_id=case_id, image_id=payload.get("image_id"), image_path=str(image))
+    builder.add("detection", payload.get("detection"))
+    builder.add("classification", payload.get("classification"))
+    if "segmentation" in payload:
+        builder.add("segmentation", payload["segmentation"])
+    elif payload.get("segmentation_status"):
+        builder.add("segmentation", {"inference_status": payload["segmentation_status"]["status"]})
+    else:
+        builder.add("segmentation", None, skipped=True)
+    builder.add("vqa", payload.get("vqa"))
+
+    bundle = builder.build()
+    bundle.contradictions = detect_contradictions(bundle)
+
     # 5. The report is the deliverable.
     report = await _call(
         EndoReportTool(config),
         cwd,
         case_id=case_id,
-        classification=classification.metadata,
+        classification=payload.get("classification") or {},
+        classification_status=payload.get("classification_status") or {},
+        detection_status=payload.get("detection_status") or {},
+        contradictions=[asdict(item) for item in bundle.contradictions],
+        degraded=_is_degraded(bundle, True),
         detections=detections,
         segmentation=payload.get("segmentation") or {},
         segmentation_status=payload.get("segmentation_status") or {},
         vqa_notes=vqa_notes,
         gpu=gpu,
     )
-    if not report.success:
-        raise RuntimeError(f"Report generation failed: {report.error}")
+    # A failed report must not discard the analysis that already succeeded.
+    if report.success:
+        payload["report"] = report.metadata
+        payload["priority"] = report.metadata.get("priority")
+        payload["requires_specialist_review"] = report.metadata.get(
+            "requires_specialist_review", needs_review or label in HIGH_PRIORITY_LABELS
+        )
+        payload["report_markdown"] = report.metadata.get("report_markdown", "")
+        payload["report_status"] = {"status": "ok"}
+    else:
+        payload["report"] = {}
+        payload["report_status"] = {"status": "failed", "error": report.error}
+        payload["report_markdown"] = None
+        payload["priority"] = None
+        payload["requires_specialist_review"] = needs_review
+        logger.warning("Report generation failed: %s", report.error)
 
-    payload["report"] = report.metadata
-    payload["priority"] = report.metadata.get("priority")
-    payload["requires_specialist_review"] = report.metadata.get(
-        "requires_specialist_review", needs_review or label in HIGH_PRIORITY_LABELS
+    payload["degraded"] = _is_degraded(
+        bundle, (payload.get("report_status") or {}).get("status") == "ok"
     )
-    payload["report_markdown"] = report.metadata.get("report_markdown", "")
+    bundle.degraded = payload["degraded"]
+    payload["evidence"] = bundle.to_dict()
+    payload["evidence_summary"] = render_summary(bundle)
     return payload
 
 
