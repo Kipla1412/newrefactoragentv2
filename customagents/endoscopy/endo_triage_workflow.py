@@ -20,7 +20,7 @@ from __future__ import annotations
 from dataclasses import asdict
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from config.config import Config
 from tools.base import ToolInvocation, ToolResult
@@ -31,32 +31,16 @@ from tools.builtin.endo_report_tool import EndoReportTool
 from tools.builtin.endo_segment_tool import EndoSegmentTool
 from tools.builtin.endo_vqa_tool import EndoVQATool
 from customagents.endoscopy.evidence import (
+    HIGH_PRIORITY_LABELS,
     EvidenceBuilder,
+    best_bbox as _best_bbox,
     detect_contradictions,
+    is_degraded as _is_degraded,
     render_summary,
 )
 from utils.logging_config import get_logger
 
 logger = get_logger(__name__)
-
-#: Labels that always route to a specialist, regardless of confidence.
-HIGH_PRIORITY_LABELS = frozenset({"Adenoma", "Cancer"})
-
-
-def _is_degraded(bundle: Any, report_ok: bool) -> bool:
-    """Whether any required stage failed or was unavailable.
-
-    Skipped optional stages (segmentation/VQA not attempted) are not degradation.
-    """
-    stages = bundle.stages
-    for name in ("detection", "classification"):
-        stage = stages.get(name)
-        if stage is None or stage.status != "ok":
-            return True
-    segmentation = stages.get("segmentation")
-    if segmentation is not None and segmentation.status not in {"ok", "skipped"}:
-        return True
-    return not report_ok
 
 
 async def _call(tool: Any, cwd: Path, **params: Any) -> ToolResult:
@@ -84,6 +68,7 @@ async def run_endo_triage(
         "Describe any visible lesion, its colour and surface appearance."
     ),
     enhance: bool = False,
+    tools: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run the endoscopy triage pipeline and return the consolidated result.
 
@@ -113,13 +98,23 @@ async def run_endo_triage(
     if not image.is_file():
         raise FileNotFoundError(f"Endoscopy image not found: {image}")
 
+    # DIP seam: callers/tests can pass fakes via `tools`; default builds the
+    # module-level tool classes so existing monkeypatches continue to work.
+    injected = tools or {}
+    detect_tool = injected.get("detect") or EndoDetectTool(config)
+    classify_tool = injected.get("classify") or EndoClassifyTool(config)
+    segment_tool = injected.get("segment") or EndoSegmentTool(config)
+    vqa_tool = injected.get("vqa") or EndoVQATool(config)
+    enhance_tool = injected.get("enhance") or EndoEnhanceTool(config)
+    report_tool = injected.get("report") or EndoReportTool(config)
+
     # The image stem is the identifier the tools derive by convention.
     payload: dict[str, Any] = {"case_id": case_id, "image_id": image.stem}
 
     # 1. Detection. A failure is recorded, not fatal: classification, segmentation
     #    and VQA can still run without it.
     detection = await _call(
-        EndoDetectTool(config), cwd, image_path=str(image), gpu=gpu
+        detect_tool, cwd, image_path=str(image), gpu=gpu
     )
     payload["detection"] = detection.metadata or {}
     if detection.success:
@@ -139,7 +134,7 @@ async def run_endo_triage(
     #    falls back to the whole frame when detection produced no box.
     bbox = _best_bbox(detections)
     classification = await _call(
-        EndoClassifyTool(config), cwd, image_path=str(image), bbox=bbox, gpu=gpu
+        classify_tool, cwd, image_path=str(image), bbox=bbox, gpu=gpu
     )
     payload["classification"] = classification.metadata or {}
     if classification.success:
@@ -160,7 +155,7 @@ async def run_endo_triage(
     # guard also accepts a successful classification.
     if detections or bbox or classification.success:
         segmentation = await _call(
-            EndoSegmentTool(config), cwd, image_path=str(image), bbox=bbox, gpu=gpu
+            segment_tool, cwd, image_path=str(image), bbox=bbox, gpu=gpu
         )
         if segmentation.success:
             payload["segmentation"] = segmentation.metadata
@@ -177,7 +172,7 @@ async def run_endo_triage(
             vqa_notes.append(f"Segmentation unavailable ({status}): {segmentation.error}")
 
         vqa = await _call(
-            EndoVQATool(config),
+            vqa_tool,
             cwd,
             image_path=str(image),
             question=question,
@@ -202,7 +197,7 @@ async def run_endo_triage(
 
     # 4. Optional enhancement, best-effort.
     if enhance:
-        enhanced = await _call(EndoEnhanceTool(config), cwd, image_path=str(image), gpu=gpu)
+        enhanced = await _call(enhance_tool, cwd, image_path=str(image), gpu=gpu)
         if enhanced.success:
             payload["enhance"] = enhanced.metadata
         else:
@@ -226,7 +221,7 @@ async def run_endo_triage(
 
     # 5. The report is the deliverable.
     report = await _call(
-        EndoReportTool(config),
+        report_tool,
         cwd,
         case_id=case_id,
         classification=payload.get("classification") or {},
@@ -264,20 +259,3 @@ async def run_endo_triage(
     payload["evidence"] = bundle.to_dict()
     payload["evidence_summary"] = render_summary(bundle)
     return payload
-
-
-def _best_bbox(detections: list[dict[str, Any]]) -> list[int] | None:
-    """The bbox of the most confident detection, if any."""
-    boxes = [
-        detection
-        for detection in detections or []
-        if isinstance(detection, dict) and detection.get("bbox")
-    ]
-    if not boxes:
-        return None
-
-    best = max(boxes, key=lambda detection: detection.get("confidence") or 0)
-    bbox = best.get("bbox")
-    if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
-        return [int(value) for value in bbox]
-    return None

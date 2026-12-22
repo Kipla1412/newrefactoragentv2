@@ -6,6 +6,10 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from config.config import Config
+from customagents.endoscopy.evidence import (
+    HIGH_PRIORITY_LABELS,
+    format_contradiction_items,
+)
 from sandbox.modal_runner import run_in_modal_sandbox_async
 from tools.base import Tool, ToolInvocation, ToolKind, ToolResult
 
@@ -85,40 +89,11 @@ def _segmentation_line(
     return f"- **Segmentation Coverage:** {coverage}% ({pixels} px{region_note})"
 
 
-_CONTRADICTION_TITLES = {
-    "contradiction": "Contradiction",
-    "incomplete_assessment": "Incomplete assessment",
-    "requires_review": "Requires review",
-}
-
-
 def _contradictions_section(contradictions: Any) -> list[str]:
     """Render precomputed contradictions. Tolerates malformed entries."""
-    items = contradictions if isinstance(contradictions, list) else []
-    lines = ["## Evidence Conflicts"]
-    if not items:
-        lines.append(
-            "No contradictions detected by the configured rules. This is not a "
-            "statement that the image is clinically normal."
-        )
-        return lines
-
-    for item in items:
-        if isinstance(item, dict):
-            kind, detail, stages = item.get("kind"), item.get("detail"), item.get("stages")
-        else:
-            kind = getattr(item, "kind", None)
-            detail = getattr(item, "detail", None)
-            stages = getattr(item, "stages", None)
-        kind = str(kind) if kind else "unknown"
-        title = _CONTRADICTION_TITLES.get(kind, kind)
-        detail = str(detail) if detail else "no explanation recorded"
-        if isinstance(stages, (list, tuple)) and stages:
-            stages_text = ", ".join(str(s) for s in stages)
-        else:
-            stages_text = "unspecified"
-        lines.append(f"- **{title}** — {detail} (stages: {stages_text})")
-    return lines
+    return ["## Evidence Conflicts"] + format_contradiction_items(
+        contradictions, separator=" — ", italic_stages=False
+    )
 
 
 def _detection_line(
@@ -174,6 +149,7 @@ CLASSIFICATION_LINE = {classification_line!r}
 DETECTION_LINE = {detection_line!r}
 CONTRADICTION_LINES = {contradiction_lines!r}
 DEGRADED = {bool(payload.get('degraded'))!r}
+HIGH_PRIORITY = {set(HIGH_PRIORITY_LABELS)!r}
 
 cls_info = DATA.get("classification") or {{}}
 dets = DATA.get("detections") or []
@@ -184,11 +160,11 @@ pred_label = cls_info.get("predicted_label", "Unknown")
 confidence = cls_info.get("confidence", 0.0)
 specialist_flag = bool(
     cls_info.get("requires_specialist_review", False)
-    or pred_label in {{"Adenoma", "Cancer"}}
+    or pred_label in HIGH_PRIORITY
     or len(dets) > 0
 )
 
-priority = "HIGH" if pred_label in {{"Adenoma", "Cancer"}} else ("MEDIUM" if len(dets) > 0 or specialist_flag else "ROUTINE")
+priority = "HIGH" if pred_label in HIGH_PRIORITY else ("MEDIUM" if len(dets) > 0 or specialist_flag else "ROUTINE")
 specialist_text = "Yes" if specialist_flag else "No"
 # A degraded case has no trustworthy singlular conclusion: never print a
 # reassuring "No" or "ROUTINE" when a required stage did not run.

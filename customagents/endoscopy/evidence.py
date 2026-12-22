@@ -20,6 +20,9 @@ from typing import Any
 
 STAGES = ("detection", "classification", "segmentation", "vqa")
 
+#: Labels that always route to a specialist, regardless of confidence.
+HIGH_PRIORITY_LABELS = frozenset({"Adenoma", "Cancer"})
+
 TOOL_NAMES = {
     "detection": "endo_detect",
     "classification": "endo_classify",
@@ -217,47 +220,8 @@ class EvidenceBuilder:
 
     @staticmethod
     def _summary(stage: str, raw: dict[str, Any]) -> dict[str, Any]:
-        if stage == "detection":
-            return {"count": raw.get("count", 0), "detections": raw.get("detections") or []}
-        if stage == "classification":
-            return {
-                key: raw.get(key)
-                for key in (
-                    "predicted_label",
-                    "predicted_class_index",
-                    "confidence",
-                    "probabilities",
-                    "label_source",
-                    "requires_specialist_review",
-                )
-                if key in raw
-            }
-        if stage == "segmentation":
-            return {
-                key: raw.get(key)
-                for key in (
-                    "mask_pixels",
-                    "coverage_percent",
-                    "mask_bbox",
-                    "num_regions",
-                    "mask_produced",
-                    "overlay_path",
-                )
-                if key in raw
-            }
-        if stage == "vqa":
-            return {
-                key: raw.get(key)
-                for key in (
-                    "answer",
-                    "observations",
-                    "model_evidence",
-                    "missing",
-                    "evidence_refs",
-                )
-                if key in raw
-            }
-        return {}
+        summarizer = _STAGE_SUMMARIZERS.get(stage)
+        return summarizer(raw) if summarizer is not None else {}
 
     @staticmethod
     def _uncertainty(stage: str, raw: dict[str, Any]) -> list[str]:
@@ -268,10 +232,9 @@ class EvidenceBuilder:
             notes.append("class names are placeholders, not verified labels")
         if raw.get("threshold_source") == "project_choice":
             notes.append("threshold is a project-level choice, not a checkpoint setting")
-        if stage == "vqa" and isinstance(raw.get("uncertainty"), list):
-            notes.extend(str(item) for item in raw["uncertainty"])
-        if stage == "detection" and raw.get("rejected_detections"):
-            notes.append(f"{len(raw['rejected_detections'])} detection(s) were rejected as invalid")
+        extra = _STAGE_UNCERTAINTY_RULES.get(stage)
+        if extra is not None:
+            notes.extend(extra(raw))
         return notes
 
     @staticmethod
@@ -298,8 +261,134 @@ class EvidenceBuilder:
         )
 
 
+def _project_keys(keys: tuple[str, ...]):
+    def _projector(raw: dict[str, Any]) -> dict[str, Any]:
+        return {key: raw.get(key) for key in keys if key in raw}
+
+    return _projector
+
+
+def _detection_summary(raw: dict[str, Any]) -> dict[str, Any]:
+    return {"count": raw.get("count", 0), "detections": raw.get("detections") or []}
+
+
+#: Per-stage summary extractors (OCP: register new stages here without editing
+#: ``EvidenceBuilder._summary``).
+_STAGE_SUMMARIZERS = {
+    "detection": _detection_summary,
+    "classification": _project_keys((
+        "predicted_label",
+        "predicted_class_index",
+        "confidence",
+        "probabilities",
+        "label_source",
+        "requires_specialist_review",
+    )),
+    "segmentation": _project_keys((
+        "mask_pixels",
+        "coverage_percent",
+        "mask_bbox",
+        "num_regions",
+        "mask_produced",
+        "overlay_path",
+    )),
+    "vqa": _project_keys((
+        "answer",
+        "observations",
+        "model_evidence",
+        "missing",
+        "evidence_refs",
+    )),
+}
+
+
+def _detection_uncertainty(raw: dict[str, Any]) -> list[str]:
+    if raw.get("rejected_detections"):
+        return [f"{len(raw['rejected_detections'])} detection(s) were rejected as invalid"]
+    return []
+
+
+def _vqa_uncertainty(raw: dict[str, Any]) -> list[str]:
+    if isinstance(raw.get("uncertainty"), list):
+        return [str(item) for item in raw["uncertainty"]]
+    return []
+
+
+_STAGE_UNCERTAINTY_RULES = {
+    "detection": _detection_uncertainty,
+    "vqa": _vqa_uncertainty,
+}
+
+
+def best_bbox(detections: list[dict[str, Any]]) -> list[int] | None:
+    """The bounding box of the most confident detection, if any."""
+    boxes = [
+        detection
+        for detection in detections or []
+        if isinstance(detection, dict) and detection.get("bbox")
+    ]
+    if not boxes:
+        return None
+
+    best = max(boxes, key=lambda detection: detection.get("confidence") or 0)
+    bbox = best.get("bbox")
+    if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
+        return [int(value) for value in bbox]
+    return None
+
+
+def is_degraded(bundle: Any, report_ok: bool = True) -> bool:
+    """Whether any required stage failed or was unavailable.
+
+    Skipped optional stages (segmentation/VQA not attempted) are not degradation.
+    """
+    stages = bundle.stages
+    for name in ("detection", "classification"):
+        stage = stages.get(name)
+        if stage is None or stage.status != "ok":
+            return True
+    segmentation = stages.get("segmentation")
+    if segmentation is not None and segmentation.status not in {"ok", "skipped"}:
+        return True
+    return not report_ok
+
+
 _STATUS_LABEL = {"ok": "ok", "missing": "missing", "failed": "failed",
                  "blocked": "blocked", "skipped": "skipped"}
+
+
+def _render_detection_detail(summary: dict[str, Any]) -> str:
+    return str(summary.get("count", "?")) + " detection(s)"
+
+
+def _render_classification_detail(summary: dict[str, Any]) -> str:
+    parts = []
+    if summary.get("predicted_label") is not None:
+        parts.append(str(summary.get("predicted_label")))
+    if summary.get("confidence") is not None:
+        parts.append("confidence " + str(summary.get("confidence")))
+    if summary.get("label_source"):
+        parts.append("labels: " + str(summary.get("label_source")))
+    return " | ".join(parts) if parts else "-"
+
+
+def _render_segmentation_detail(summary: dict[str, Any]) -> str:
+    return (str(summary.get("coverage_percent")) + "% ("
+            + str(summary.get("mask_pixels")) + " px)")
+
+
+def _render_vqa_detail(summary: dict[str, Any]) -> str:
+    answer = str(summary.get("answer") or "").strip()
+    return answer[:80] + ("..." if len(answer) > 80 else "")
+
+
+#: Per-stage markdown cell renderers (OCP: register new stages here).
+_STAGE_DETAIL_RENDERERS = {
+    "detection": _render_detection_detail,
+    "classification": _render_classification_detail,
+    "segmentation": _render_segmentation_detail,
+    "vqa": _render_vqa_detail,
+}
 
 
 def render_summary(bundle: EvidenceBundle) -> str:
@@ -314,24 +403,8 @@ def render_summary(bundle: EvidenceBundle) -> str:
             continue
 
         if evidence.observed:
-            summary = evidence.summary
-            if stage == "detection":
-                detail = str(summary.get("count", "?")) + " detection(s)"
-            elif stage == "classification":
-                parts = []
-                if summary.get("predicted_label") is not None:
-                    parts.append(str(summary.get("predicted_label")))
-                if summary.get("confidence") is not None:
-                    parts.append("confidence " + str(summary.get("confidence")))
-                if summary.get("label_source"):
-                    parts.append("labels: " + str(summary.get("label_source")))
-                detail = " | ".join(parts) if parts else "-"
-            elif stage == "segmentation":
-                detail = (str(summary.get("coverage_percent")) + "% ("
-                          + str(summary.get("mask_pixels")) + " px)")
-            else:
-                answer = str(summary.get("answer") or "").strip()
-                detail = answer[:80] + ("..." if len(answer) > 80 else "")
+            renderer = _STAGE_DETAIL_RENDERERS.get(stage)
+            detail = renderer(evidence.summary) if renderer is not None else "-"
         else:
             detail = "-"
 
@@ -366,6 +439,98 @@ _NO_FINDING_PHRASES = ("no lesion", "no polyp", "no abnormality", "nothing abnor
                        "appears normal", "no obvious lesion")
 
 
+def _observed_detection_count(bundle: EvidenceBundle) -> int | None:
+    detection = bundle.stages.get("detection")
+    if detection is not None and detection.observed:
+        return detection.summary.get("count")
+    return None
+
+
+def _observed_classification_label(bundle: EvidenceBundle) -> str | None:
+    classification = bundle.stages.get("classification")
+    if classification is not None and classification.observed:
+        raw_label = classification.summary.get("predicted_label")
+        return str(raw_label).strip().lower() if raw_label is not None else None
+    return None
+
+
+def _rule_detection_vs_classification(bundle: EvidenceBundle) -> list[Contradiction]:
+    count = _observed_detection_count(bundle)
+    label = _observed_classification_label(bundle)
+    if count is None or label is None:
+        return []
+
+    found: list[Contradiction] = []
+    if count == 0 and label in LESION_LABELS:
+        found.append(Contradiction(
+            kind="contradiction",
+            detail=("detection reported no lesions but classification predicted "
+                    + label + "; the two models disagree."),
+            stages=("detection", "classification"),
+        ))
+    if count > 0 and label in NORMAL_LABELS:
+        found.append(Contradiction(
+            kind="contradiction",
+            detail=("detection found " + str(count) + " lesion(s) but classification "
+                    "predicted the normal class " + label + "."),
+            stages=("detection", "classification"),
+        ))
+    return found
+
+
+def _rule_detection_without_segmentation(bundle: EvidenceBundle) -> list[Contradiction]:
+    count = _observed_detection_count(bundle)
+    if count is None or count <= 0:
+        return []
+
+    segmentation = bundle.stages.get("segmentation")
+    if segmentation is not None and segmentation.observed:
+        return []
+
+    status = ((segmentation.status_detail or segmentation.status)
+              if segmentation else "missing")
+    return [Contradiction(
+        kind="incomplete_assessment",
+        detail=("detection found " + str(count) + " lesion(s) but segmentation is "
+                + status + "; extent was not measured."),
+        stages=("detection", "segmentation"),
+    )]
+
+
+def _rule_vqa_vs_structured(bundle: EvidenceBundle) -> list[Contradiction]:
+    vqa = bundle.stages.get("vqa")
+    if vqa is None or not vqa.observed:
+        return []
+
+    count = _observed_detection_count(bundle)
+    label = _observed_classification_label(bundle)
+    narrative = " ".join(
+        str(text) for text in (
+            [vqa.summary.get("answer") or ""] + list(vqa.summary.get("observations") or [])
+        )
+    ).lower()
+    says_nothing = any(phrase in narrative for phrase in _NO_FINDING_PHRASES)
+    structured_positive = (count or 0) > 0 or (label in LESION_LABELS)
+    if not (says_nothing and structured_positive):
+        return []
+
+    return [Contradiction(
+        kind="requires_review",
+        detail=("VQA narrative reports no finding while structured tools report a "
+                "lesion; for human review — neither source is automatically "
+                "preferred."),
+        stages=("vqa", "detection" if (count or 0) > 0 else "classification"),
+    )]
+
+
+#: Registered deterministic contradiction rules (OCP: append new rules here).
+CONTRADICTION_RULES = (
+    _rule_detection_vs_classification,
+    _rule_detection_without_segmentation,
+    _rule_vqa_vs_structured,
+)
+
+
 def detect_contradictions(bundle: EvidenceBundle) -> list[Contradiction]:
     """Compare observed stages and record disagreements.
 
@@ -374,74 +539,17 @@ def detect_contradictions(bundle: EvidenceBundle) -> list[Contradiction]:
     without deciding which stage is right, and never asserts a diagnosis.
     """
     found: list[Contradiction] = []
-    stages = bundle.stages
-
-    detection = stages.get("detection")
-    classification = stages.get("classification")
-    segmentation = stages.get("segmentation")
-    vqa = stages.get("vqa")
-
-    count = None
-    if detection is not None and detection.observed:
-        count = detection.summary.get("count")
-
-    label = None
-    if classification is not None and classification.observed:
-        raw_label = classification.summary.get("predicted_label")
-        label = str(raw_label).strip().lower() if raw_label is not None else None
-
-    if count is not None and label is not None:
-        if count == 0 and label in LESION_LABELS:
-            found.append(Contradiction(
-                kind="contradiction",
-                detail=("detection reported no lesions but classification predicted "
-                        + label + "; the two models disagree."),
-                stages=("detection", "classification"),
-            ))
-        if count > 0 and label in NORMAL_LABELS:
-            found.append(Contradiction(
-                kind="contradiction",
-                detail=("detection found " + str(count) + " lesion(s) but classification "
-                        "predicted the normal class " + label + "."),
-                stages=("detection", "classification"),
-            ))
-
-    if count is not None and count > 0:
-        if segmentation is None or not segmentation.observed:
-            status = ((segmentation.status_detail or segmentation.status)
-                      if segmentation else "missing")
-            found.append(Contradiction(
-                kind="incomplete_assessment",
-                detail=("detection found " + str(count) + " lesion(s) but segmentation is "
-                        + status + "; extent was not measured."),
-                stages=("detection", "segmentation"),
-            ))
-
-    if vqa is not None and vqa.observed:
-        narrative = " ".join(
-            str(text) for text in (
-                [vqa.summary.get("answer") or ""] + list(vqa.summary.get("observations") or [])
-            )
-        ).lower()
-        says_nothing = any(phrase in narrative for phrase in _NO_FINDING_PHRASES)
-        structured_positive = (count or 0) > 0 or (label in LESION_LABELS)
-        if says_nothing and structured_positive:
-            found.append(Contradiction(
-                kind="requires_review",
-                detail=("VQA narrative reports no finding while structured tools report a "
-                        "lesion; for human review — neither source is automatically "
-                        "preferred."),
-                stages=("vqa", "detection" if (count or 0) > 0 else "classification"),
-            ))
-
+    for rule in CONTRADICTION_RULES:
+        found.extend(rule(bundle))
     return found
 
 
-_CONTRADICTION_TITLES = {
+CONTRADICTION_TITLES = {
     "contradiction": "Contradiction",
     "incomplete_assessment": "Incomplete assessment",
     "requires_review": "Requires review",
 }
+_CONTRADICTION_TITLES = CONTRADICTION_TITLES
 
 NO_CONTRADICTION_NOTE = (
     "No contradictions detected by the configured rules. This is not a statement "
@@ -449,15 +557,18 @@ NO_CONTRADICTION_NOTE = (
 )
 
 
-def _render_contradictions(bundle: EvidenceBundle) -> list[str]:
-    """Render recorded conflicts. Reads the bundle only; never re-detects."""
-    items = getattr(bundle, "contradictions", None)
-    lines = ["", "**Evidence conflicts**", ""]
-
+def format_contradiction_items(
+    contradictions: Any,
+    *,
+    separator: str = " - ",
+    italic_stages: bool = True,
+) -> list[str]:
+    """Render recorded conflict entries tolerating dicts, dataclasses, or malformed items."""
+    items = contradictions if isinstance(contradictions, list) else []
     if not items:
-        lines.append(NO_CONTRADICTION_NOTE)
-        return lines
+        return [NO_CONTRADICTION_NOTE]
 
+    lines: list[str] = []
     for item in items:
         if isinstance(item, dict):
             kind = item.get("kind")
@@ -469,16 +580,27 @@ def _render_contradictions(bundle: EvidenceBundle) -> list[str]:
             stages = getattr(item, "stages", None)
 
         kind = str(kind) if kind else "unknown"
-        title = _CONTRADICTION_TITLES.get(kind, kind)
+        title = CONTRADICTION_TITLES.get(kind, kind)
         detail = str(detail) if detail else "no explanation recorded"
         if isinstance(stages, (list, tuple)) and stages:
             stages_text = ", ".join(str(stage) for stage in stages)
         else:
             stages_text = "unspecified"
 
-        lines.append("- **" + title + "** - " + detail + " _(stages: " + stages_text + ")_")
+        if italic_stages:
+            lines.append(f"- **{title}**{separator}{detail} _(stages: {stages_text})_")
+        else:
+            lines.append(f"- **{title}**{separator}{detail} (stages: {stages_text})")
 
     return lines
+
+
+def _render_contradictions(bundle: EvidenceBundle) -> list[str]:
+    """Render recorded conflicts. Reads the bundle only; never re-detects."""
+    items = getattr(bundle, "contradictions", None)
+    return ["", "**Evidence conflicts**", ""] + format_contradiction_items(
+        items, separator=" - ", italic_stages=True
+    )
 
 
 DEGRADED_TRUE_NOTE = (

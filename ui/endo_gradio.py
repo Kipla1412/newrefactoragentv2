@@ -33,8 +33,12 @@ from tools.builtin.endo_vqa_tool import EndoVQATool
 from tools.builtin.endo_report_tool import EndoReportTool
 from dataclasses import asdict
 
-from customagents.endoscopy.evidence import EvidenceBuilder, render_summary
-from customagents.endoscopy.endo_triage_workflow import _is_degraded
+from customagents.endoscopy.evidence import (
+    EvidenceBuilder,
+    best_bbox as _best_bbox,
+    is_degraded as _is_degraded,
+    render_summary,
+)
 
 #: Human labels for the classifier's fixed output order.
 CLASS_LABELS = ("Adenoma", "Cancer", "Normal", "Polyp")
@@ -79,23 +83,6 @@ def _parse_labels(text: str) -> list[str] | None:
         return None
     labels = [part.strip() for part in text.split(",") if part.strip()]
     return labels or None
-
-
-def _best_bbox(detections: list[dict[str, Any]]) -> list[int] | None:
-    """The bounding box of the most confident detection, if any."""
-    boxes = [
-        detection
-        for detection in detections or []
-        if isinstance(detection, dict) and detection.get("bbox")
-    ]
-    if not boxes:
-        return None
-
-    best = max(boxes, key=lambda detection: detection.get("confidence") or 0)
-    bbox = best.get("bbox")
-    if isinstance(bbox, (list, tuple)) and len(bbox) == 4:
-        return [int(value) for value in bbox]
-    return None
 
 
 async def _run(
@@ -278,10 +265,12 @@ async def _run(
     ui_bundle.degraded = _is_degraded(ui_bundle, True)
     evidence_md = render_summary(ui_bundle)
 
-    det_meta = (outcome.get("detect").metadata
-                if outcome.get("detect") is not None and outcome["detect"].success else {})
-    cls_meta = (outcome.get("classify").metadata
-                if outcome.get("classify") is not None and outcome["classify"].success else {})
+    det_result = outcome.get("detect")
+    det_raw = (det_result.metadata or {}) if det_result is not None else {}
+    det_meta = det_raw if det_result is not None and det_result.success else {}
+    cls_result = outcome.get("classify")
+    cls_raw = (cls_result.metadata or {}) if cls_result is not None else {}
+    cls_meta = cls_raw if cls_result is not None and cls_result.success else {}
     report_notes: list[str] = []
     if vqa_metadata and vqa_metadata.get("vqa_status") not in (None, "ok"):
         report_notes.append(f"VQA {vqa_metadata.get('vqa_status')}")
@@ -289,9 +278,9 @@ async def _run(
     report = await EndoReportTool(config).execute(invocation(
         classification=cls_meta,
         classification_status={
-            "status": "ok" if cls_meta else cls_meta.get("inference_status", "failed")},
+            "status": "ok" if cls_meta else cls_raw.get("inference_status", "failed")},
         detection_status={
-            "status": "ok" if det_meta else "failed"},
+            "status": "ok" if det_meta else det_raw.get("inference_status", "failed")},
         detections=det_meta.get("detections") or [],
         segmentation=seg_metadata or {},
         segmentation_status={
