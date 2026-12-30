@@ -139,13 +139,19 @@ class Session:
     def turn_count(self, value: int) -> None:
         self._turn_count = value
 
-    async def initialize(self) -> None:
+    async def initialize(self, *, enable_mcp: bool | None = None) -> None:
         
         if self.context_manager:
             return
-            
-        await self.mcp_manager.initialize(auth_token=self.auth_token)
-        self.mcp_manager.register_tools(self.tool_registry)
+
+        should_init_mcp = (
+            bool(self.metadata.get("enable_mcp", True))
+            if enable_mcp is None
+            else enable_mcp
+        )
+        if should_init_mcp:
+            await self.mcp_manager.initialize(auth_token=self.auth_token)
+            self.mcp_manager.register_tools(self.tool_registry)
 
         self.discovery_manager.discover_all()
         self.context_manager = ContextManager(
@@ -195,22 +201,33 @@ class Session:
             return None
         return self.model_router.route(messages=messages)
 
-    def _load_memory(self) -> str | None:
+    def _load_memory(self, agent_id: str | None = None) -> str | None:
         """Return this user's stored notes, as a prompt fragment.
 
         Scoped. Previously this read one global ``user_memory.json`` and injected
         it into every agent's prompt for every user — one user's notes reaching
         another user's context, in a framework that handles patient data.
 
+        When an ``agent_id`` is provided (either directly or via
+        ``session.metadata["memory_agent_id"]``), retrieval is restricted to
+        that exact ``(user_id, agent_id)`` scope and fails closed when
+        ``user_id`` is missing (never falling back to ``"anonymous"`` or ``"*"``).
+
         A user-scoped read only: procedures are handled by ``memory.manager``.
         """
         try:
             from memory.adapters.sqlite_user_memory import ScopedUserMemory
 
+            raw_user_id = self.metadata.get("user_id")
+            user_id = raw_user_id.strip() if isinstance(raw_user_id, str) else raw_user_id
+            effective_agent_id = (
+                agent_id if agent_id is not None else self.metadata.get("memory_agent_id")
+            )
+            if effective_agent_id is not None and not user_id:
+                return None
+
             store = ScopedUserMemory(get_data_dir() / "user_memory")
-            # memory is per user, not per agent, so the agent dimension is left
-            # open and every agent of this user sees the same notes.
-            return store.render(self.metadata.get("user_id"))
+            return store.render(user_id, agent_id=effective_agent_id)
         except Exception as exc:  # noqa: BLE001 - memory must never break a turn
             logger.debug("User memory unavailable: %s", exc)
             return None

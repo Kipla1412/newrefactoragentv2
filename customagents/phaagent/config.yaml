@@ -1,0 +1,12 @@
+name: pha_orchestrator
+model: clinical_model
+prompt: pha_orchestrator
+skill: pha-orchestration
+agent_name: PHAOrchestratorAgent
+
+# Pure agent-to-agent orchestration: PHAOrchestratorAgent coordinates
+# pha_data_science, pha_domain_expert, and pha_health_coach directly via
+# RoutingPlanner -> SpecialistInvoker -> ResponseSynthesizer, using NO tools.
+tools: []
+settings:
+  max_turns: 8

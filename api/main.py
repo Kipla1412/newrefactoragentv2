@@ -17,6 +17,7 @@ from api.routers.doc import router as doc_router
 from api.routers.document import router as document_router
 from api.routers.ehr import router as ehr_router
 from api.routers.pdf import router as pdf_router
+from api.routers.pha import router as pha_router
 from api.routers.soap import router as soap_router
 from api.routers.workflow import router as workflow_router
 from api.wsrouters.diarize import router as diarize_router
@@ -41,6 +42,15 @@ ROUTER_AGENT_REQUIREMENTS: list[tuple[object, tuple[str, ...]]] = [
     (pdf_router, ("pdf_chat",)),
     (ehr_router, ("ehr",)),
     (demographics_router, ("demographics",)),
+    (
+        pha_router,
+        (
+            "pha_orchestrator",
+            "pha_data_science",
+            "pha_domain_expert",
+            "pha_health_coach",
+        ),
+    ),
 ]
 
 

@@ -47,6 +47,10 @@ class AgentType(str, Enum):
    PDF_CHAT = "pdf_chat"
    GENERIC = "generic"
    DEMOGRAPHICS = "demographics"
+   PHA_ORCHESTRATOR = "pha_orchestrator"
+   PHA_DATA_SCIENCE = "pha_data_science"
+   PHA_DOMAIN_EXPERT = "pha_domain_expert"
+   PHA_HEALTH_COACH = "pha_health_coach"
 
 @dataclass
 class AgentEvent:

@@ -1,0 +1,9 @@
+name: pha_health_coach
+model: clinical_model
+prompt: pha_health_coach
+skill: pha-health-coach
+agent_name: PHAHealthCoachAgent
+tools:
+  - pha_user_memory
+settings:
+  max_turns: 6

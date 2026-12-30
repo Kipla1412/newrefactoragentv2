@@ -23,6 +23,10 @@ from customagents.ehragent.ehragent import EHRAgent
 from customagents.genericagent.genericagent import GenericAgent
 from customagents.medicalagent.medicalagent import MedicalAgent
 from customagents.pdfagent.pdfagent import PDFChatAgent
+from customagents.phaagent.data_science_agent import PHADataScienceAgent
+from customagents.phaagent.domain_expert_agent import PHADomainExpertAgent
+from customagents.phaagent.health_coach_agent import PHAHealthCoachAgent
+from customagents.phaagent.phaagent import PHAOrchestratorAgent
 from customagents.previsitagent.intakeagent import IntakeAgent
 from customagents.reportagent.assesment import AssessmentAgent
 from customagents.reportagent.clinicalextraction import ClinicalExtractionAgent
@@ -56,6 +60,10 @@ DEFAULT_AGENT_CLASSES: dict[str, type] = {
     "document_retrieval": DocumentRetrievalAgent,
     "pdf_chat": PDFChatAgent,
     "demographics": DemographicsAgent,
+    "pha_orchestrator": PHAOrchestratorAgent,
+    "pha_data_science": PHADataScienceAgent,
+    "pha_domain_expert": PHADomainExpertAgent,
+    "pha_health_coach": PHAHealthCoachAgent,
     "generic": GenericAgent,
 }
 

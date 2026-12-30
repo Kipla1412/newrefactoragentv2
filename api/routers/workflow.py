@@ -10,12 +10,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from agent.events import AgentType
 from api.auth import require_permission
+from api.routers.clinical import prepare_terminology_session
 from api.routers.schemas import (
+    ConsultationWorkflowRequest,
     ConsultationWorkflowResponse,
-    ConversationRequest,
     ErrorResponse,
 )
 from customagents.factory import AgentFactory
+from services.clinical_terminology import retrieve_value_set_terminology
 
 router = APIRouter(prefix="/agent")
 
@@ -55,7 +57,7 @@ Returns all outputs in a single response.
 )
 async def consultation_workflow(
     request: Request,
-    data: ConversationRequest
+    data: ConsultationWorkflowRequest
 ):
 
     if not data.conversation:
@@ -64,13 +66,10 @@ async def consultation_workflow(
             detail="Conversation is empty"
         )
 
-    user_id = request.state.user["sub"]
-
-    config = request.app.state.config
-
-    session = await request.app.state.session_manager.get_session(
-        user_id,
-        config
+    config, session = await prepare_terminology_session(
+        request,
+        data.value_sets,
+        retriever=retrieve_value_set_terminology,
     )
 
     try:
@@ -108,12 +107,25 @@ async def consultation_workflow(
             assessment_report=assessment_result
         )
 
+        if not isinstance(clinical_result, dict) or "error" in clinical_result:
+            detail = (
+                clinical_result.get("error")
+                if isinstance(clinical_result, dict)
+                else "Invalid clinical extraction result"
+            )
+            raise HTTPException(
+                status_code=500,
+                detail=f"Consultation workflow failed: {detail}",
+            )
+
         return {
             "soap": soap_result,
             "assessment": assessment_result,
             "clinicalExtraction": clinical_result
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
 
         raise HTTPException(

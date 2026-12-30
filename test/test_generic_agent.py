@@ -399,6 +399,7 @@ BUILTIN_AGENTS = (
     "doc", "soap", "assessment", "clinical_extraction", "consult", "intake",
     "ehr", "medical", "diarize", "voice_intake", "voice_consult",
     "document_retrieval", "pdf_chat", "demographics",
+    "pha_orchestrator", "pha_data_science", "pha_domain_expert", "pha_health_coach",
 )
 
 

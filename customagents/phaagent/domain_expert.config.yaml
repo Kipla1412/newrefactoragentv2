@@ -1,0 +1,12 @@
+name: pha_domain_expert
+model: clinical_model
+prompt: pha_domain_expert
+skill: pha-domain-expert
+agent_name: PHADomainExpertAgent
+
+# No tools key, on purpose — same reasoning as demographics/ehr agents.
+# Runtime FHIR MCP tools are registered dynamically as "fhir__<tool>".
+# PHADomainExpertAgent._prepare_session_tools() strictly scopes the visible
+# tools to {web_search} + fhir__* after init.
+settings:
+  max_turns: 6

@@ -278,7 +278,7 @@ def _span(
         import mlflow
 
         kwargs: dict[str, Any] = {"name": name, "span_type": span_type}
-        if run_id:
+        if run_id and mlflow.get_current_active_span() is None:
             kwargs["run_id"] = run_id
         span_cm = mlflow.start_span(**kwargs)
     except Exception as exc:  # noqa: BLE001 - tracing is best-effort

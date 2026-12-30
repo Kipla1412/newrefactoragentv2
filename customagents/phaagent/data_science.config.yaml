@@ -1,0 +1,9 @@
+name: pha_data_science
+model: clinical_model
+prompt: pha_data_science
+skill: pha-data-science
+agent_name: PHADataScienceAgent
+tools:
+  - pha_python_analysis
+settings:
+  max_turns: 6

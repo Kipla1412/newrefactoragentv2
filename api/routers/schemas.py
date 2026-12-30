@@ -6,9 +6,9 @@ reuses them without duplication.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field
 
 
 class ConversationRequest(BaseModel):
@@ -17,6 +17,7 @@ class ConversationRequest(BaseModel):
         description="Doctor patient conversation transcript"
     )
     model_config = {
+        "populate_by_name": True,
         "json_schema_extra": {
             "example": {
                 "conversation": [
@@ -219,6 +220,17 @@ class AssessmentResponse(BaseModel):
     }
 
 
+class ConsultationWorkflowRequest(ConversationRequest):
+    """Composite consultation request with optional clinic ValueSets."""
+
+    value_sets: list[ValueSetRef] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices("valueSets", "value_sets"),
+        serialization_alias="valueSets",
+        description="Clinic ValueSets available for terminology retrieval",
+    )
+
+
 class ConsultationWorkflowResponse(BaseModel):
     soap: Dict[str, Any]
     assessment: Dict[str, Any]
@@ -244,6 +256,17 @@ class ConsultationWorkflowResponse(BaseModel):
     }
 
 
+class ValueSetRef(BaseModel):
+    """A FHIR ValueSet the clinic wants the extraction to consider.
+
+    Only ``url`` identifies a value set canonically; numeric ids differ per server.
+    """
+
+    url: str = Field(..., min_length=1, description="Canonical FHIR ValueSet URL")
+    use: str = Field(..., min_length=1, description="Intended FHIR resource field")
+    description: str = Field(..., min_length=1, description="What the terminology is for")
+
+
 class ClinicalExtractionRequest(BaseModel):
 
     soap: Dict[str, Any] = Field(
@@ -254,6 +277,13 @@ class ClinicalExtractionRequest(BaseModel):
     assessment: Dict[str, Any] | None = Field(
         default=None,
         description="Assessment agent output"
+    )
+
+    value_sets: list[ValueSetRef] = Field(
+        default_factory=list,
+        validation_alias=AliasChoices("valueSets", "value_sets"),
+        serialization_alias="valueSets",
+        description="Clinic ValueSets available for terminology retrieval",
     )
 
     model_config = {
@@ -314,19 +344,29 @@ class ClinicalExtractionRequest(BaseModel):
     }
 
 
-class ClinicalCondition(BaseModel):
+ValidationStatus = Literal["valid", "invalid", "unchecked"]
+
+
+class _CodedClinicalItem(BaseModel):
+    code: str | None = None
+    system: str | None = None
+    valueSetUrl: str | None = None
+    validationStatus: ValidationStatus = "unchecked"
+
+
+class ClinicalCondition(_CodedClinicalItem):
     display: str
     terminologySystem: str
 
 
-class ClinicalObservation(BaseModel):
+class ClinicalObservation(_CodedClinicalItem):
     display: str
     terminologySystem: str
     value: str | None = None
     unit: Optional[str] = None
 
 
-class MedicationRequest(BaseModel):
+class MedicationRequest(_CodedClinicalItem):
     display: str
     terminologySystem: str
     dose: Optional[str] = None
@@ -335,7 +375,7 @@ class MedicationRequest(BaseModel):
     route: Optional[str] = None
 
 
-class ServiceRequest(BaseModel):
+class ServiceRequest(_CodedClinicalItem):
     display: str
     terminologySystem: str
 

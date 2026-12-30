@@ -56,6 +56,7 @@ Two response shapes:
 | `POST /api/agent/pdf-chat` | `pdf_chat` | [pdf-chat-agent](pdf-chat-agent.md) |
 | `POST /api/agent/mcpagent` | `ehr` | [ehr-agent](ehr-agent.md) |
 | `POST /api/agent/demographics` | `demographics` | [demographics-agent](demographics-agent.md) |
+| `POST /api/agent/pha` | `pha_orchestrator` + `pha_data_science` + `pha_domain_expert` + `pha_health_coach` | [pha-agent](pha-agent.md) |
 | `/ws/...` (voice) | `voice_intake` **or** `voice_consult` | [voice-intake](voice-intake-agent.md), [voice-consult](voice-consult-agent.md) |
 | `/ws/...` (diarize) | `diarize` | [diarize-agent](diarize-agent.md) |
 | _(none)_ | `medical` | [medical-agent](medical-agent.md) |
@@ -83,6 +84,9 @@ Two response shapes:
 - **[voice-intake-agent.md](voice-intake-agent.md)** — spoken intake
 - **[voice-consult-agent.md](voice-consult-agent.md)** — spoken consultation
 - **[diarize-agent.md](diarize-agent.md)** — speaker-attributed transcription
+
+### Multi-agent orchestration
+- **[pha-agent.md](pha-agent.md)** — Personal Health Agent (`pha_orchestrator`, `pha_data_science`, `pha_domain_expert`, `pha_health_coach`)
 
 Model selection, fallbacks, and routing for all of these are documented in
 **[../litellm.md](../litellm.md)**. Reusable per-request instruction sets

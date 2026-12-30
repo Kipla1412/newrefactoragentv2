@@ -39,8 +39,8 @@ models:
   # OLLAMA_API_BASE / OLLAMA_BASE_URL.
   gemini:
     provider: gemini
-    name: gemini-2.0-flash
-    litellm_model: gemini/gemini-2.0-flash
+    name: gemini-3.6-flash
+    litellm_model: gemini/gemini-3.6-flash
     temperature: 0.2
 
   ollama:
@@ -76,6 +76,10 @@ agents:
   voice_consult:       { enabled: true }
   document_retrieval:  { enabled: true }
   pdf_chat:            { enabled: true }
+  pha_orchestrator:    { enabled: true }
+  pha_data_science:    { enabled: true }
+  pha_domain_expert:   { enabled: true }
+  pha_health_coach:    { enabled: true }
 
 # Procedural memory: reusable workflows and validated tool sequences, NOT
 # conversation history. Off by default and closed on privacy.

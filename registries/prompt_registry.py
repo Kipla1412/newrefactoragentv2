@@ -73,6 +73,12 @@ class PromptRegistry:
         from customagents.ehragent.ehrprompt import EHR_AGENT_PROMPT
         from customagents.medicalagent.medicalprompt import MEDICAL_PROMPT
         from customagents.pdfagent.pdfprompt import PDF_CHAT_PROMPT
+        from customagents.phaagent.phaprompt import (
+            PHA_DATA_SCIENCE_PROMPT,
+            PHA_DOMAIN_EXPERT_PROMPT,
+            PHA_HEALTH_COACH_PROMPT,
+            PHA_ORCHESTRATOR_PROMPT,
+        )
         from customagents.previsitagent.intakeprompt import INTAKE_PROMPT
         from customagents.reportagent.assessmentprompt import ASSESSMENT_PROMPT
         from customagents.reportagent.clinicalprompt import CLINICAL_EXTRACTION_PROMPT
@@ -95,4 +101,8 @@ class PromptRegistry:
             "medical": MEDICAL_PROMPT,
             "document_retrieval": DOCUMENT_RETRIEVAL_PROMPT,
             "pdf_chat": PDF_CHAT_PROMPT,
+            "pha_orchestrator": PHA_ORCHESTRATOR_PROMPT,
+            "pha_data_science": PHA_DATA_SCIENCE_PROMPT,
+            "pha_domain_expert": PHA_DOMAIN_EXPERT_PROMPT,
+            "pha_health_coach": PHA_HEALTH_COACH_PROMPT,
         })

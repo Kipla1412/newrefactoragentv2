@@ -13,12 +13,19 @@ from tools.builtin.endo_segment_tool import EndoSegmentTool
 from tools.builtin.endo_vqa_tool import EndoVQATool
 from tools.builtin.memory import MemoryTool
 from tools.builtin.neo4j import Neo4jTool
+from tools.builtin.python_analysis import PythonAnalysisTool
+from tools.builtin.user_memory import UserScopedMemoryTool
+from tools.builtin.web_search import WebSearchTool
 from tools.builtin.wiki import WikiTool
 
 __all__ = [
     "MemoryTool",
     "WikiTool",
     "Neo4jTool",
+    # Personal Health Agent (PHA) tools (local — no Modal sandbox).
+    "PythonAnalysisTool",
+    "WebSearchTool",
+    "UserScopedMemoryTool",
     # Endoscopy triage pipeline.
     "EndoClassifyTool",
     "EndoDetectTool",
@@ -34,6 +41,10 @@ def get_all_builtin_tools() -> list[type]:
         MemoryTool,
         WikiTool,
         Neo4jTool,
+        # Personal Health Agent (PHA) tools.
+        PythonAnalysisTool,
+        WebSearchTool,
+        UserScopedMemoryTool,
         # Endoscopy triage pipeline, in the order the workflow uses them.
         EndoDetectTool,
         EndoClassifyTool,
