@@ -1,0 +1,6 @@
+name: discharge_qa
+model: clinical_model
+prompt: discharge_qa
+# DischargeQAAgent must never independently access Medplum or builtin tools;
+# the backend supplies approved discharge instructions and clinical context.
+tools: []

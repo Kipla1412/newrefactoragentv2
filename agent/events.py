@@ -51,6 +51,7 @@ class AgentType(str, Enum):
    PHA_DATA_SCIENCE = "pha_data_science"
    PHA_DOMAIN_EXPERT = "pha_domain_expert"
    PHA_HEALTH_COACH = "pha_health_coach"
+   DISCHARGE_QA = "discharge_qa"
 
 @dataclass
 class AgentEvent:

@@ -16,6 +16,7 @@ Adding an agent:
 from customagents.composition import AgentComponents
 from customagents.consultagent.consultagent import ConsultingAgent
 from customagents.demographicsagent.demographicsagent import DemographicsAgent
+from customagents.discharge_qa.agent import DischargeQAAgent
 from customagents.diarizeagent.diarizeagent import DiarizeAgent
 from customagents.doctorassistent.docagent import DoctorAssistantAgent
 from customagents.documentagent.documentagent import DocumentRetrievalAgent
@@ -60,6 +61,7 @@ DEFAULT_AGENT_CLASSES: dict[str, type] = {
     "document_retrieval": DocumentRetrievalAgent,
     "pdf_chat": PDFChatAgent,
     "demographics": DemographicsAgent,
+    "discharge_qa": DischargeQAAgent,
     "pha_orchestrator": PHAOrchestratorAgent,
     "pha_data_science": PHADataScienceAgent,
     "pha_domain_expert": PHADomainExpertAgent,

@@ -67,6 +67,7 @@ class PromptRegistry:
         """
         from customagents.consultagent.consultprompt import CONSULT_PROMPT
         from customagents.demographicsagent.demographicsprompt import DEMOGRAPHICS_PROMPT
+        from customagents.discharge_qa.prompts import DISCHARGE_QA_PROMPT
         from customagents.diarizeagent.diarizeprompt import DIARIZE_ROLE_MAP_PROMPT
         from customagents.doctorassistent.docprompt import DOC_PROMPT
         from customagents.documentagent.documentprompt import DOCUMENT_RETRIEVAL_PROMPT
@@ -94,6 +95,7 @@ class PromptRegistry:
             "intake": INTAKE_PROMPT,
             "ehr": EHR_AGENT_PROMPT,
             "demographics": DEMOGRAPHICS_PROMPT,
+            "discharge_qa": DISCHARGE_QA_PROMPT,
             "clinical_extraction": CLINICAL_EXTRACTION_PROMPT,
             "voice_intake": VOICE_INTAKE_PROMPT,
             "voice_consult": VOICE_CONSULT_PROMPT,

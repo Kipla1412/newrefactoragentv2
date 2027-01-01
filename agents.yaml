@@ -70,6 +70,7 @@ agents:
   intake:              { enabled: true }
   ehr:                 { enabled: true }
   demographics:        { enabled: true }
+  discharge_qa:        { enabled: true }
   medical:             { enabled: true }
   diarize:             { enabled: true }
   voice_intake:        { enabled: true }

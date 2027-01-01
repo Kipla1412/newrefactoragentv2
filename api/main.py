@@ -9,10 +9,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from api.auth import decode_token
+from api.rate_limit import InMemoryRateLimiter, rate_limit_response, resolve_client_key
 from api.routers.assessment import router as assessment_router
 from api.routers.clinical import router as clinical_router
 from api.routers.consult import router as consult_router
 from api.routers.demographics import router as demographics_router
+from api.routers.discharge_qa import router as discharge_qa_router
 from api.routers.doc import router as doc_router
 from api.routers.document import router as document_router
 from api.routers.ehr import router as ehr_router
@@ -42,6 +44,7 @@ ROUTER_AGENT_REQUIREMENTS: list[tuple[object, tuple[str, ...]]] = [
     (pdf_router, ("pdf_chat",)),
     (ehr_router, ("ehr",)),
     (demographics_router, ("demographics",)),
+    (discharge_qa_router, ("discharge_qa",)),
     (
         pha_router,
         (
@@ -118,6 +121,20 @@ def create_app(state: RuntimeState):
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    rate_limiter = InMemoryRateLimiter()
+    app.state.rate_limiter = rate_limiter
+
+    # Registered BEFORE auth_middleware so auth_middleware wraps it (runs first
+    # and populates request.state.user before rate limiting checks client key).
+    @app.middleware("http")
+    async def rate_limit_middleware(request: Request, call_next):
+        if request.url.path.startswith("/api/"):
+            client_key = resolve_client_key(request)
+            allowed, retry_after = app.state.rate_limiter.allow(client_key)
+            if not allowed:
+                return rate_limit_response(retry_after)
+        return await call_next(request)
     
     
     @app.middleware("http")

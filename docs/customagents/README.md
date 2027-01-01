@@ -56,6 +56,7 @@ Two response shapes:
 | `POST /api/agent/pdf-chat` | `pdf_chat` | [pdf-chat-agent](pdf-chat-agent.md) |
 | `POST /api/agent/mcpagent` | `ehr` | [ehr-agent](ehr-agent.md) |
 | `POST /api/agent/demographics` | `demographics` | [demographics-agent](demographics-agent.md) |
+| `POST /api/agents/discharge-qa` | `discharge_qa` | [discharge-qa-agent](discharge-qa-agent.md) |
 | `POST /api/agent/pha` | `pha_orchestrator` + `pha_data_science` + `pha_domain_expert` + `pha_health_coach` | [pha-agent](pha-agent.md) |
 | `/ws/...` (voice) | `voice_intake` **or** `voice_consult` | [voice-intake](voice-intake-agent.md), [voice-consult](voice-consult-agent.md) |
 | `/ws/...` (diarize) | `diarize` | [diarize-agent](diarize-agent.md) |
@@ -78,6 +79,7 @@ Two response shapes:
 - **[document-retrieval-agent.md](document-retrieval-agent.md)** — RAG over indexed documents
 - **[ehr-agent.md](ehr-agent.md)** — FHIR tools over MCP
 - **[demographics-agent.md](demographics-agent.md)** — patient demographics summary (config-driven)
+- **[discharge-qa-agent.md](discharge-qa-agent.md)** — post-discharge surgical Q&A (read-only Medplum + question bank + multilingual/emoji safety)
 - **[pdf-chat-agent.md](pdf-chat-agent.md)** — chat with an uploaded PDF
 
 ### Voice
