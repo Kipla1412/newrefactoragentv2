@@ -638,13 +638,16 @@ class PythonAnalysisTool(Tool):
         self,
         config: Config,
         *,
-        require_os_isolation: bool = False,
+        require_os_isolation: bool | None = None,
         memory_limit_bytes: int = DEFAULT_MEMORY_LIMIT_BYTES,
         file_size_limit_bytes: int = DEFAULT_FILE_SIZE_LIMIT_BYTES,
         nofile_limit: int = DEFAULT_NOFILE_LIMIT,
         isolation_mode: str | None = None,
     ) -> None:
         super().__init__(config)
+        if require_os_isolation is None:
+            raw_flag = os.environ.get("PHA_REQUIRE_OS_ISOLATION", "").strip().lower()
+            require_os_isolation = raw_flag in {"1", "true", "yes", "on"}
         self.require_os_isolation = require_os_isolation
         self.memory_limit_bytes = memory_limit_bytes
         self.file_size_limit_bytes = file_size_limit_bytes

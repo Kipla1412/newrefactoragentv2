@@ -24,6 +24,7 @@ from typing import Any
 import yaml
 
 from config.config import Config, ModelConfig
+from config.loader import get_agents_yaml_path
 from config.schemas import ApplicationAgentConfig, AgentYaml
 from registries.model_registry import ModelRegistry
 from registries.prompt_registry import PromptRegistry
@@ -75,11 +76,14 @@ class AgentConfigLoader:
         *,
         base_dir: Path | None = None,
         known_agents: set[str] | None = None,
+        agents_yaml_path: Path | None = None,
     ) -> None:
         self.config = config
         self.base_dir = (base_dir or Path(__file__).resolve().parent.parent)
-        # The application-level agents.yaml lives at the project root.
+        # The application-level agents.yaml lives at the project root unless
+        # overridden via agents_yaml_path / AGENT_CONFIG_PATH.
         self._config_dir = self.base_dir
+        self._agents_yaml_path = agents_yaml_path
         self._customagents_dir = self.base_dir / "customagents"
         self._known_agents = known_agents or set()
         self.resolved: ResolvedAgentConfig | None = None
@@ -193,7 +197,7 @@ class AgentConfigLoader:
 
     def _load_application_yaml(self) -> dict[str, Any]:
         """Load and validate the application-level agents.yaml."""
-        path = self._config_dir / AGENTS_YAML_FILE
+        path = self._agents_yaml_path or get_agents_yaml_path(cwd=self.base_dir)
         data = self._parse_yaml(path)
 
         models_raw = data.get("models", {})

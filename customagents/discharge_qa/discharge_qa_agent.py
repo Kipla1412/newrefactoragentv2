@@ -19,6 +19,7 @@ from .question_bank import QuestionBank, QuestionBankEntry, infer_surgery_type, 
 from .safety import (
     build_escalate_response,
     build_fail_closed_handoff,
+    classify_fallback_handoff,
     detect_deterministic_emergency,
     validate_and_enforce_response,
 )
@@ -149,9 +150,12 @@ class DischargeQAAgent(Agent):
         # Approved answer is not yet populated in the bank: if no live instructions
         # were supplied by the backend, fail closed to HANDOFF.
         if not request.approved_instructions:
+            fb_cat, fb_reason = classify_fallback_handoff(request.question)
+            cat = entry.category if entry.category != "other" else fb_cat
+            reason: HandoffReason = "symptom" if cat == "symptom" else fb_reason
             return build_fail_closed_handoff(
-                reason="not_in_instructions",
-                category=entry.category,
+                reason=reason,
+                category=cat,
             )
         return None
 
@@ -251,8 +255,10 @@ class DischargeQAAgent(Agent):
 
         # 4. If no approved instructions were supplied, fail closed to handoff
         if not active_req.approved_instructions:
-            reason: HandoffReason = "unclear" if not self.question_bank.is_valid else "not_in_instructions"
-            return build_fail_closed_handoff(reason=reason)
+            if not self.question_bank.is_valid:
+                return build_fail_closed_handoff(reason="unclear")
+            fb_cat, fb_reason = classify_fallback_handoff(active_req.question)
+            return build_fail_closed_handoff(reason=fb_reason, category=fb_cat)
 
         # 5. Core LLM reasoning grounded in supplied approved_instructions
         return await self._run_core_reasoning(active_req, pre_escalate=is_emergency)

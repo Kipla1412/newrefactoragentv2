@@ -10,6 +10,7 @@ import secrets
 import time
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -31,6 +32,7 @@ ALLOWED_FHIR_RESOURCES: frozenset[str] = frozenset({
     "Flag",
     "DocumentReference",
     "MedicationRequest",
+    "Provenance",
 })
 
 
@@ -393,6 +395,83 @@ class ReadOnlyMedplumClient:
             if isinstance(e, dict) and isinstance(e.get("resource"), dict)
         ]
 
+    async def search_episode_provenance(self, episode_id: str) -> list[dict[str, Any]]:
+        """Retrieve Provenance resources targeting a specific EpisodeOfCare (GET only)."""
+        eid = (episode_id or "").strip()
+        if not eid:
+            return []
+        target = eid if eid.startswith("EpisodeOfCare/") else f"EpisodeOfCare/{eid}"
+        try:
+            bundle = await self._fhir_get(
+                "Provenance",
+                params={"target": target, "_count": 20},
+                allow_404=True,
+            )
+        except MedplumRequestError as exc:
+            logger.warning("Provenance lookup failed for episode: %s", type(exc).__name__)
+            return []
+        return [
+            e["resource"]
+            for e in (bundle or {}).get("entry", [])
+            if isinstance(e, dict) and isinstance(e.get("resource"), dict)
+        ]
+
+    def _extract_same_origin_binary_id(self, url_or_ref: str) -> str | None:
+        """Return Binary resource ID only if url_or_ref is same-origin Medplum Binary."""
+        raw = (url_or_ref or "").strip()
+        if not raw or raw.startswith("data:"):
+            return None
+
+        if raw.startswith("Binary/"):
+            bid = raw[len("Binary/"):].split("?")[0].strip("/")
+            return bid if bid and "/" not in bid else None
+
+        parsed = urlparse(raw)
+        if not parsed.scheme and not parsed.netloc:
+            return None
+
+        base_parsed = urlparse(self.fhir_base_url)
+        if (parsed.scheme.lower(), parsed.netloc.lower()) != (
+            base_parsed.scheme.lower(),
+            base_parsed.netloc.lower(),
+        ):
+            return None
+
+        match = re.search(r"/Binary/([^/?#]+)$", parsed.path)
+        return match.group(1) if match else None
+
+    async def get_binary_text(self, url_or_ref: str) -> str | None:
+        """Safely fetch text content from a same-origin Medplum Binary resource (GET only)."""
+        binary_id = self._extract_same_origin_binary_id(url_or_ref)
+        if not binary_id:
+            return None
+
+        try:
+            binary = await self._fhir_get(f"Binary/{binary_id}", allow_404=True)
+        except MedplumRequestError:
+            return None
+        if not isinstance(binary, dict):
+            return None
+
+        content_type = str(binary.get("contentType") or "").strip().lower()
+        if content_type and not (
+            content_type.startswith("text/")
+            or content_type in ("application/json", "application/fhir+json")
+        ):
+            return None
+
+        raw_data = binary.get("data")
+        if not isinstance(raw_data, str) or not raw_data.strip():
+            return None
+
+        try:
+            decoded = base64.b64decode(raw_data, validate=True).decode("utf-8").strip()
+            return decoded or None
+        except Exception:
+            if not content_type or content_type.startswith("text/"):
+                return raw_data.strip() or None
+            return None
+
     async def get_patient_clinical_bundle(self, patient_id: str) -> dict[str, Any]:
         """Retrieve a single patient's demographic and clinical records (GET only)."""
         patient = await self.get_patient(patient_id)
@@ -413,7 +492,45 @@ class ReadOnlyMedplumClient:
         results = await asyncio.gather(
             *(self.search_patient_resources(rt, resolved_id) for rt in resource_types)
         )
-        return {
+        resources = dict(zip(resource_types, results))
+
+        # Fetch Provenance for EpisodeOfCare resources (read-only GET)
+        episodes = resources.get("EpisodeOfCare") or []
+        provenances: list[dict[str, Any]] = []
+        if episodes:
+            prov_lists = await asyncio.gather(
+                *(
+                    self.search_episode_provenance(str(ep.get("id") or ""))
+                    for ep in episodes
+                    if isinstance(ep, dict) and ep.get("id")
+                )
+            )
+            for plist in prov_lists:
+                provenances.extend(plist)
+        resources["Provenance"] = provenances
+
+        # Safely resolve same-origin Binary attachment.url references when attachment.data is absent
+        resolved_binaries: dict[str, str] = {}
+        binary_urls: list[str] = []
+        for doc in resources.get("DocumentReference") or []:
+            if not isinstance(doc, dict):
+                continue
+            for content in doc.get("content") or []:
+                att = (content or {}).get("attachment") or {}
+                att_url = str(att.get("url") or "").strip()
+                if not att.get("data") and att_url and self._extract_same_origin_binary_id(att_url):
+                    if att_url not in binary_urls:
+                        binary_urls.append(att_url)
+        if binary_urls:
+            fetched = await asyncio.gather(*(self.get_binary_text(u) for u in binary_urls))
+            for u, text in zip(binary_urls, fetched):
+                if text:
+                    resolved_binaries[u] = text
+
+        bundle_out: dict[str, Any] = {
             "patient": patient,
-            "resources": dict(zip(resource_types, results)),
+            "resources": resources,
         }
+        if resolved_binaries:
+            bundle_out["_resolved_binary_texts"] = resolved_binaries
+        return bundle_out

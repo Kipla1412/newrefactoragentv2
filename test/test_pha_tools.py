@@ -280,7 +280,7 @@ def test_python_analysis_rejects_oversized_or_non_serializable_data(tmp_path: Pa
     assert huge_res.metadata["status"] == "rejected"
 
 
-def test_python_analysis_require_os_isolation_fails_closed_when_unavailable(tmp_path: Path):
+def test_python_analysis_require_os_isolation_fails_closed_when_unavailable(tmp_path: Path, monkeypatch):
     tool = PythonAnalysisTool(
         Config(),
         require_os_isolation=True,
@@ -292,6 +292,16 @@ def test_python_analysis_require_os_isolation_fails_closed_when_unavailable(tmp_
     assert not result.success
     assert result.metadata["status"] == "isolation_unavailable"
     assert result.metadata["os_isolated"] is False
+
+    # Also honored via PHA_REQUIRE_OS_ISOLATION env var.
+    monkeypatch.setenv("PHA_REQUIRE_OS_ISOLATION", "true")
+    env_tool = PythonAnalysisTool(Config(), isolation_mode="restricted_subprocess")
+    assert env_tool.require_os_isolation is True
+    env_res = asyncio.run(
+        env_tool.execute(ToolInvocation(params={"code": "print(1 + 1)"}, cwd=tmp_path))
+    )
+    assert not env_res.success
+    assert env_res.metadata["status"] == "isolation_unavailable"
 
 
 def test_web_search_formats_results_with_injected_backend(tmp_path: Path):

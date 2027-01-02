@@ -303,3 +303,42 @@ class TestEmojiEmergencyDetection:
             assert res.decision == "escalate"
             assert res.source_quote is None
             assert res.handoff_reason is None
+
+
+
+class TestSurgicalWoundBleedingAndFallbackClassification:
+    @pytest.mark.parametrize(
+        "msg",
+        [
+            "i have a bleeding in my operations wounds",
+            "i have a bleeding in my operations ounds",
+            "bleeding from my incision",
+            "my surgical wound is bleeding",
+            "there is bleeding at the stitch site",
+        ],
+    )
+    def test_surgical_wound_bleeding_escalates(self, msg):
+        is_emerg, rule = detect_deterministic_emergency(msg)
+        assert is_emerg is True
+        assert rule == "uncontrolled_bleeding"
+
+    def test_blood_thinner_question_does_not_false_positive_escalate(self):
+        is_emerg, rule = detect_deterministic_emergency("When can I stop my blood thinner?")
+        assert is_emerg is False
+        assert rule is None
+
+    def test_fallback_handoff_classification(self):
+        from customagents.discharge_qa.safety import classify_fallback_handoff
+
+        assert classify_fallback_handoff("Can I take a bath after surgery?") == (
+            "wound_care",
+            "not_in_instructions",
+        )
+        assert classify_fallback_handoff("I have mild knee pain today, is that normal?") == (
+            "symptom",
+            "symptom",
+        )
+        assert classify_fallback_handoff("Can I stop my blood thinner early?") == (
+            "medicine",
+            "not_in_instructions",
+        )

@@ -16,7 +16,7 @@ from pathlib import Path
 
 from config.agent_config_loader import AgentConfigLoader, ResolvedAgentConfig
 from config.config import Config
-from config.loader import load_config
+from config.loader import get_agents_yaml_path, load_config
 from customagents.sessionmanager import SessionManager
 from registries.model_registry import ModelRegistry
 from registries.prompt_registry import PromptRegistry
@@ -88,6 +88,7 @@ class ApplicationBootstrap:
         """
         # 1. Load the global Config (TOML + environment) once.
         config = load_config(cwd=self.base_dir)
+        agents_yaml_path = get_agents_yaml_path(cwd=self.base_dir)
 
         # 2-6. Load agents.yaml, initialize registries, load enabled agent
         # configs, and validate every reference.
@@ -95,8 +96,23 @@ class ApplicationBootstrap:
             config,
             base_dir=self.base_dir,
             known_agents=self._known_agents,
+            agents_yaml_path=agents_yaml_path,
         )
         resolved = loader.load()
+
+        # Share the resolved configuration with AgentFactory's default provider
+        # so request-time AgentFactory.create() calls do not re-parse YAML or
+        # re-scan customagents/.
+        from customagents.factory import AgentFactory
+
+        configs_provider = AgentFactory.components().configs
+        register = getattr(configs_provider, "register_resolved", None)
+        if callable(register):
+            register(
+                resolved,
+                agents_yaml_path=agents_yaml_path,
+                base_dir=self.base_dir,
+            )
 
         # 7. Create the application-scoped SessionManager.
         session_manager = SessionManager()

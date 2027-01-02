@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ from utils.logging_config import get_logger
 logger = get_logger(__name__)
 CONFIG_FILE_NAME = "config.toml"
 AGENTS_YAML_FILE_NAME = "agents.yaml"
+AGENT_CONFIG_PATH_ENV = "AGENT_CONFIG_PATH"
 
 AGENT_MD_FILE = "AGENT.MD"
 
@@ -32,13 +34,33 @@ def get_system_config_path() -> Path:
 def get_agents_yaml_path(cwd: Path | None = None) -> Path:
     """Return the path to the agents.yaml configuration file.
 
+    When ``AGENT_CONFIG_PATH`` is set, resolves that path (relative paths
+    resolve against ``cwd`` or the current working directory) and requires it
+    to exist as a file. Otherwise falls back to ``<project_root>/agents.yaml``.
+
     Args:
         cwd: Project root that contains ``agents.yaml``. Defaults to the
             project root derived from this module's location.
 
     Returns:
-        The absolute path to ``agents.yaml`` at the project root.
+        The resolved path to the application-level agents YAML file.
+
+    Raises:
+        ConfigError: If ``AGENT_CONFIG_PATH`` is set to a missing or non-file path.
     """
+    env_path = os.environ.get(AGENT_CONFIG_PATH_ENV, "").strip()
+    if env_path:
+        candidate = Path(env_path).expanduser()
+        if not candidate.is_absolute():
+            candidate = (cwd or Path.cwd()) / candidate
+        resolved = candidate.resolve()
+        if not resolved.is_file():
+            raise ConfigError(
+                f"{AGENT_CONFIG_PATH_ENV} points to a missing or non-file path: {resolved}",
+                config_file=str(resolved),
+            )
+        return resolved
+
     project_root = cwd or Path(__file__).resolve().parent.parent
     return project_root / AGENTS_YAML_FILE_NAME
 

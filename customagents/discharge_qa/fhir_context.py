@@ -4,6 +4,7 @@ import base64
 import re
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import unquote
 
 from services.medplum_client import ReadOnlyMedplumClient
 
@@ -12,6 +13,19 @@ from .schemas import ApprovedInstruction
 
 _SHOWER_ALLOW_RE = re.compile(r"\b(may|can)\s+shower\b", re.I)
 _KEEP_DRY_RE = re.compile(r"\bkeep\s+(the\s+)?(wound|dressing|incision|bandage)\s+dry\b", re.I)
+
+_EPISODE_EXT_BASE = "https://pattacare.com/fhir/StructureDefinition/"
+_DISCHARGED_BY_EXT = f"{_EPISODE_EXT_BASE}discharged-by"
+_DISCHARGE_DATE_EXT = f"{_EPISODE_EXT_BASE}discharge-date"
+_DISCHARGE_NOTE_EXT = f"{_EPISODE_EXT_BASE}discharge-note"
+
+_GENERIC_DOC_LABELS = frozenset({
+    "dischargesummary",
+    "discharge summary",
+    "document",
+    "sbar",
+    "clinical note",
+})
 
 
 @dataclass
@@ -27,8 +41,62 @@ class FhirDischargeContext:
     conflict_details: list[str] = field(default_factory=list)
 
 
+def _has_explicit_patient_instruction_approval(doc: dict[str, Any]) -> bool:
+    """Return True only when a document carries explicit patient-discharge approval markers."""
+    tags = (doc.get("meta") or {}).get("tag") or []
+    tag_codes = {
+        str(t.get("code") or "").strip().lower()
+        for t in tags
+        if isinstance(t, dict)
+    }
+    has_tag = "approved-patient-discharge-instructions" in tag_codes
+    has_ext = any(
+        isinstance(ext, dict)
+        and "approved" in str(ext.get("url") or "").lower()
+        and ext.get("valueBoolean") is True
+        for ext in (doc.get("extension") or [])
+    )
+    return has_tag and has_ext
+
+
+def _is_abdm_external_record(doc: dict[str, Any]) -> bool:
+    """Identify ABDM HIU external records."""
+    type_codings = (doc.get("type") or {}).get("coding") or []
+    for coding in type_codings:
+        if isinstance(coding, dict) and str(coding.get("code") or "").strip().lower() == "abdm-hiu-external-record":
+            return True
+    for ext in doc.get("extension") or []:
+        if isinstance(ext, dict) and "abdm-hiu" in str(ext.get("url") or "").lower():
+            return True
+    return False
+
+
+def _is_sbar_handover_note(doc: dict[str, Any]) -> bool:
+    """Identify internal SBAR / clinical-note handover documents."""
+    type_obj = doc.get("type") or {}
+    type_text = str(type_obj.get("text") or "").strip().lower()
+    if "sbar" in type_text or "clinical handover" in type_text:
+        return True
+
+    type_codes = {
+        str(c.get("code") or "").strip().lower()
+        for c in (type_obj.get("coding") or [])
+        if isinstance(c, dict)
+    }
+    cat_codes: set[str] = set()
+    for cat in doc.get("category") or []:
+        if isinstance(cat, dict):
+            for c in cat.get("coding") or []:
+                if isinstance(c, dict) and c.get("code"):
+                    cat_codes.add(str(c["code"]).strip().lower())
+
+    if "11506-3" in type_codes and "clinical-note" in cat_codes and "discharge instruction" not in type_text:
+        return True
+    return False
+
+
 def _is_approved_discharge_document(doc: dict[str, Any]) -> bool:
-    """Filter DocumentReference by status and clinical approval."""
+    """Filter DocumentReference by status, clinical approval, and document class."""
     if doc.get("status") != "current":
         return False
 
@@ -48,10 +116,41 @@ def _is_approved_discharge_document(doc: dict[str, Any]) -> bool:
             if ext.get("valueBoolean") is False:
                 return False
 
+    if _is_abdm_external_record(doc) and not _has_explicit_patient_instruction_approval(doc):
+        return False
+
+    if _is_sbar_handover_note(doc) and not _has_explicit_patient_instruction_approval(doc):
+        return False
+
     return True
 
 
-def _decode_doc_text(doc: dict[str, Any]) -> str:
+def _decode_data_uri(url: str) -> str:
+    """Decode text/plain data: URIs safely without network I/O."""
+    if not url.lower().startswith("data:"):
+        return ""
+    header, sep, payload = url[5:].partition(",")
+    if not sep:
+        return ""
+    header_lower = header.lower()
+    media_type = header_lower.split(";")[0].strip()
+    if media_type and not media_type.startswith("text/"):
+        return ""
+    if ";base64" in header_lower:
+        try:
+            return base64.b64decode(payload, validate=True).decode("utf-8").strip()
+        except Exception:
+            return ""
+    return unquote(payload).strip()
+
+
+def _decode_doc_text(
+    doc: dict[str, Any],
+    *,
+    resolved_binaries: dict[str, str] | None = None,
+) -> str:
+    """Extract readable instruction text from DocumentReference attachments, description, or extensions."""
+    fallback_title = ""
     for content in doc.get("content") or []:
         att = (content or {}).get("attachment") or {}
         raw_data = att.get("data")
@@ -66,9 +165,101 @@ def _decode_doc_text(doc: dict[str, Any]) -> str:
                     plain = raw_data.strip()
                     if plain:
                         return plain
-        if att.get("title"):
-            return str(att["title"]).strip()
-    return str(doc.get("description") or "").strip()
+
+        att_url = str(att.get("url") or "").strip()
+        if att_url:
+            if att_url.lower().startswith("data:"):
+                uri_text = _decode_data_uri(att_url)
+                if uri_text:
+                    return uri_text
+            elif resolved_binaries and att_url in resolved_binaries:
+                bin_text = str(resolved_binaries[att_url] or "").strip()
+                if bin_text:
+                    return bin_text
+
+        title = str(att.get("title") or "").strip()
+        if title and title.lower() not in _GENERIC_DOC_LABELS and not fallback_title:
+            fallback_title = title
+
+    description = str(doc.get("description") or "").strip()
+    if description and description.lower() not in _GENERIC_DOC_LABELS:
+        return description
+
+    for ext in doc.get("extension") or []:
+        if not isinstance(ext, dict):
+            continue
+        url_lower = str(ext.get("url") or "").lower()
+        if "abdm-hiu" in url_lower:
+            continue
+        val_str = str(ext.get("valueString") or "").strip()
+        if val_str and any(k in url_lower for k in ("instruction", "discharge", "note", "summary", "text")):
+            return val_str
+
+    return fallback_title
+
+
+def _extract_verified_episode_discharge_note(
+    episode: dict[str, Any],
+    provenances: list[dict[str, Any]],
+) -> ApprovedInstruction | None:
+    """Extract EpisodeOfCare discharge note only when clinician approval & Provenance are verified."""
+    ep_id = str(episode.get("id") or "").strip()
+    if not ep_id or episode.get("status") != "finished":
+        return None
+
+    note_text = ""
+    discharged_by_ref = ""
+    discharge_date = ""
+    for ext in episode.get("extension") or []:
+        if not isinstance(ext, dict):
+            continue
+        url = str(ext.get("url") or "").strip()
+        if url == _DISCHARGE_NOTE_EXT:
+            note_text = str(ext.get("valueString") or "").strip()
+        elif url == _DISCHARGED_BY_EXT:
+            ref_obj = ext.get("valueReference") or {}
+            if isinstance(ref_obj, dict):
+                discharged_by_ref = str(ref_obj.get("reference") or "").strip()
+        elif url == _DISCHARGE_DATE_EXT:
+            discharge_date = str(ext.get("valueDate") or ext.get("valueDateTime") or "").strip()
+
+    if not note_text or not discharge_date or not discharged_by_ref.startswith("Practitioner/"):
+        return None
+
+    expected_target = f"EpisodeOfCare/{ep_id}"
+    provenance_verified = False
+    for prov in provenances:
+        if not isinstance(prov, dict):
+            continue
+        targets = [
+            str(t.get("reference") or "").strip()
+            for t in (prov.get("target") or [])
+            if isinstance(t, dict)
+        ]
+        if not any(t == expected_target or t.endswith(f"/{ep_id}") for t in targets):
+            continue
+
+        activity_text = str((prov.get("activity") or {}).get("text") or "").strip().lower()
+        if activity_text and activity_text != "discharge":
+            continue
+
+        agents = prov.get("agent") or []
+        if any(
+            isinstance(ag, dict)
+            and str((ag.get("who") or {}).get("reference") or "").strip() == discharged_by_ref
+            for ag in agents
+        ):
+            provenance_verified = True
+            break
+
+    if not provenance_verified:
+        return None
+
+    return ApprovedInstruction(
+        source_reference=expected_target,
+        title="Clinician Discharge Note",
+        text=note_text,
+    )
 
 
 def _detect_instruction_conflicts(instructions: list[ApprovedInstruction]) -> list[str]:
@@ -113,6 +304,8 @@ def build_discharge_context_from_bundle(bundle: dict[str, Any]) -> FhirDischarge
     observations = [r for r in (resources.get("Observation") or []) if isinstance(r, dict) and _belongs_to_patient(r, pid)]
     qrs = [r for r in (resources.get("QuestionnaireResponse") or []) if isinstance(r, dict) and _belongs_to_patient(r, pid)]
     risks = [r for r in (resources.get("RiskAssessment") or []) if isinstance(r, dict) and _belongs_to_patient(r, pid)]
+    provenances = [r for r in (resources.get("Provenance") or []) if isinstance(r, dict)]
+    resolved_binaries = (bundle or {}).get("_resolved_binary_texts") or {}
 
     # 1. Patient & Procedure context (non-PII clinical metadata only)
     proc_name = ""
@@ -157,7 +350,7 @@ def build_discharge_context_from_bundle(bundle: dict[str, Any]) -> FhirDischarge
         if not _is_approved_discharge_document(doc):
             continue
         doc_id = str(doc.get("id") or "").strip()
-        text = _decode_doc_text(doc)
+        text = _decode_doc_text(doc, resolved_binaries=resolved_binaries)
         if not doc_id or not text:
             continue
         title = str(
@@ -172,6 +365,14 @@ def build_discharge_context_from_bundle(bundle: dict[str, Any]) -> FhirDischarge
                 text=text,
             )
         )
+
+    # 2b. Verified EpisodeOfCare clinician discharge notes (requires status=finished + Provenance)
+    seen_texts = {ins.text for ins in approved_instructions}
+    for ep in episodes:
+        ep_instruction = _extract_verified_episode_discharge_note(ep, provenances)
+        if ep_instruction and ep_instruction.text not in seen_texts:
+            approved_instructions.append(ep_instruction)
+            seen_texts.add(ep_instruction.text)
 
     # 3. Active Flags
     active_flags: list[str] = []

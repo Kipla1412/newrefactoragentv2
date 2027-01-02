@@ -50,6 +50,8 @@ _EMERGENCY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(
             r"\b(uncontrolled\s+bleeding|heavy\s+bleeding|severe\s+bleeding|won'?t\s+stop\s+bleeding|"
             r"bleeding\s+heavily|soaking\s+through\s+bandage|gushing\s+blood|vomiting\s+blood|"
+            r"bleed(?:ing)?\s+(?:in|from|at|on|around|near)\s+(?:my\s+|the\s+)?(?:operation(?:s)?\s+)?(?:wounds?|ounds?|incision|stitch(?:es)?(?:\s+site)?|staples?|scar|drain|site|surgical\s+site)|"
+            r"(?:wounds?|ounds?|incision|stitch(?:es)?|operation(?:s)?(?:\s+(?:wounds?|ounds?|site))?|surgical\s+(?:wounds?|site))\s+(?:is\s+|are\s+)?bleed(?:ing)?|"
             r"adhiga\s+ra(?:th|t)+am|ra(?:th|t)+a\s*pokku|ra(?:th|t)+am\s*(?:nikkala|nikka\s*matengudhu|kottudhu)|"
             r"romba\s+bleeding|vaandhiyil\s+ratham)\b|"
             r"(?:அதிக\s*ரத்தப்போக்கு|ரத்தம்\s*(?:நிற்கவில்லை|கொட்டுகிறது)|வாந்தியில்\s*ரத்தம்)|"
@@ -289,3 +291,32 @@ def validate_and_enforce_response(
         source_quote=quote,
         handoff_reason=None,
     )
+
+
+_SYMPTOM_FALLBACK_RE = re.compile(
+    r"\b(pain|ache|achy|swelling|swollen|fever|dizzy|dizziness|nausea|vomit(?:ing)?|"
+    r"redness|pus|oozing|bleed(?:ing)?|numb(?:ness)?|cramp(?:ing)?|bloated|diarrhea|"
+    r"constipation|bruis(?:e|ing)|is\s+(?:this|that)\s+normal)\b",
+    re.IGNORECASE,
+)
+_MED_FALLBACK_RE = re.compile(
+    r"\b(medicine|medication|tablet|pill|capsule|dose|dosage|painkiller|antibiotic|"
+    r"blood\s+thinner|insulin|paracetamol|ibuprofen|anticoagulant)\b",
+    re.IGNORECASE,
+)
+_WOUND_FALLBACK_RE = re.compile(
+    r"\b(bath|shower|wet|dressing|bandage|wound|ounds|incision|stitch(?:es)?|staples?|stoma|drain)\b",
+    re.IGNORECASE,
+)
+
+
+def classify_fallback_handoff(question: str) -> tuple[QuestionCategory, HandoffReason]:
+    """Deterministically classify category and handoff_reason when instructions are missing."""
+    text = (question or "").strip()
+    if _SYMPTOM_FALLBACK_RE.search(text):
+        return "symptom", "symptom"
+    if _MED_FALLBACK_RE.search(text):
+        return "medicine", "not_in_instructions"
+    if _WOUND_FALLBACK_RE.search(text):
+        return "wound_care", "not_in_instructions"
+    return "other", "not_in_instructions"

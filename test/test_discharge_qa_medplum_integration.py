@@ -80,6 +80,7 @@ from customagents.discharge_qa import (  # noqa: E402
     QuestionBankEntry,
     retrieve_patient_discharge_context,
 )
+from customagents.discharge_qa.fhir_context import build_discharge_context_from_bundle  # noqa: E402
 from services.medplum_client import MedplumSettings, ReadOnlyMedplumClient  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -642,4 +643,322 @@ class TestEndToEndDischargeQAFlow:
         )
         await medplum.aclose()
         assert res.decision == "handoff"
+        assert res.source_quote is None
+
+
+
+class TestDischargeInstructionExtractionAndProvenance:
+    """Tests for DocumentReference extraction, SBAR/ABDM filtering, and EpisodeOfCare provenance."""
+
+    def test_excludes_abdm_external_and_sbar_handover_documents(self):
+        bundle = {
+            "patient": {"resourceType": "Patient", "id": TEST_PATIENT_ID},
+            "resources": {
+                "DocumentReference": [
+                    {
+                        "resourceType": "DocumentReference",
+                        "id": "abdm-1",
+                        "subject": {"reference": f"Patient/{TEST_PATIENT_ID}"},
+                        "status": "current",
+                        "type": {
+                            "coding": [
+                                {
+                                    "system": "https://pattacare.com/fhir/CodeSystem/abdm-record",
+                                    "code": "abdm-hiu-external-record",
+                                }
+                            ],
+                            "text": "DischargeSummary",
+                        },
+                        "description": "External HIU Discharge Summary",
+                        "extension": [
+                            {
+                                "url": "https://pattacare.com/fhir/StructureDefinition/abdm-hiu-external-record",
+                                "valueString": "{\"raw\": \"external\"}",
+                            }
+                        ],
+                        "content": [{"attachment": {"title": "DischargeSummary"}}],
+                    },
+                    {
+                        "resourceType": "DocumentReference",
+                        "id": "sbar-1",
+                        "subject": {"reference": f"Patient/{TEST_PATIENT_ID}"},
+                        "status": "current",
+                        "docStatus": "final",
+                        "category": [{"coding": [{"code": "clinical-note"}]}],
+                        "type": {
+                            "coding": [{"system": "http://loinc.org", "code": "11506-3"}],
+                            "text": "Post-Operative SBAR Clinical Handover Note",
+                        },
+                        "content": [
+                            {
+                                "attachment": {
+                                    "contentType": "text/plain",
+                                    "data": _b64("SBAR Situation: Post-op day 1 vitals stable."),
+                                }
+                            }
+                        ],
+                    },
+                ],
+                "EpisodeOfCare": [],
+                "Provenance": [],
+            },
+        }
+        ctx = build_discharge_context_from_bundle(bundle)
+        assert ctx.patient_found is True
+        assert ctx.approved_instructions == []
+
+    def test_extracts_data_uri_description_and_extension_without_generic_title(self):
+        bundle = {
+            "patient": {"resourceType": "Patient", "id": TEST_PATIENT_ID},
+            "resources": {
+                "DocumentReference": [
+                    {
+                        "resourceType": "DocumentReference",
+                        "id": "doc-data-uri",
+                        "subject": {"reference": f"Patient/{TEST_PATIENT_ID}"},
+                        "status": "current",
+                        "docStatus": "final",
+                        "content": [
+                            {
+                                "attachment": {
+                                    "url": f"data:text/plain;base64,{_b64('Shower gently after 48 hours.')}",
+                                    "title": "DischargeSummary",
+                                }
+                            }
+                        ],
+                    },
+                    {
+                        "resourceType": "DocumentReference",
+                        "id": "doc-ext-only",
+                        "subject": {"reference": f"Patient/{TEST_PATIENT_ID}"},
+                        "status": "current",
+                        "docStatus": "final",
+                        "content": [{"attachment": {"title": "DischargeSummary"}}],
+                        "extension": [
+                            {
+                                "url": "https://pattacare.com/fhir/StructureDefinition/discharge-instruction-text",
+                                "valueString": "Keep the incision clean and dry.",
+                            }
+                        ],
+                    },
+                    {
+                        "resourceType": "DocumentReference",
+                        "id": "doc-empty-generic-title-only",
+                        "subject": {"reference": f"Patient/{TEST_PATIENT_ID}"},
+                        "status": "current",
+                        "docStatus": "final",
+                        "description": "DischargeSummary",
+                        "content": [{"attachment": {"title": "DischargeSummary"}}],
+                    },
+                ],
+                "EpisodeOfCare": [],
+                "Provenance": [],
+            },
+        }
+        ctx = build_discharge_context_from_bundle(bundle)
+        refs = {ins.source_reference: ins.text for ins in ctx.approved_instructions}
+        assert refs == {
+            "DocumentReference/doc-data-uri": "Shower gently after 48 hours.",
+            "DocumentReference/doc-ext-only": "Keep the incision clean and dry.",
+        }
+
+    @pytest.mark.asyncio
+    async def test_same_origin_binary_attachment_url_fetched_via_get_only(self):
+        binary_id = "bin-123"
+        methods_seen: list[str] = []
+        external_called = False
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal external_called
+            if request.url.host != "app.pattacare.com":
+                external_called = True
+                return httpx.Response(500, json={})
+            methods_seen.append(request.method)
+            if request.url.path == "/auth/login":
+                return httpx.Response(200, json={"code": "auth-code"})
+            if request.url.path == "/oauth2/token":
+                return httpx.Response(200, json={"access_token": "tok-bin", "expires_in": 3600})
+            if request.url.path == f"/fhir/R4/Patient/{TEST_PATIENT_ID}":
+                return httpx.Response(200, json={"resourceType": "Patient", "id": TEST_PATIENT_ID})
+            if request.url.path == f"/fhir/R4/Binary/{binary_id}":
+                return httpx.Response(
+                    200,
+                    json={
+                        "resourceType": "Binary",
+                        "id": binary_id,
+                        "contentType": "text/plain",
+                        "data": _b64("You may take a brief warm shower after 72 hours."),
+                    },
+                )
+            if request.url.path == "/fhir/R4/DocumentReference":
+                return httpx.Response(
+                    200,
+                    json={
+                        "resourceType": "Bundle",
+                        "entry": [
+                            {
+                                "resource": {
+                                    "resourceType": "DocumentReference",
+                                    "id": "doc-bin",
+                                    "subject": {"reference": f"Patient/{TEST_PATIENT_ID}"},
+                                    "status": "current",
+                                    "docStatus": "final",
+                                    "content": [
+                                        {
+                                            "attachment": {
+                                                "url": f"https://app.pattacare.com/fhir/R4/Binary/{binary_id}",
+                                            }
+                                        }
+                                    ],
+                                }
+                            },
+                            {
+                                "resource": {
+                                    "resourceType": "DocumentReference",
+                                    "id": "doc-external-url",
+                                    "subject": {"reference": f"Patient/{TEST_PATIENT_ID}"},
+                                    "status": "current",
+                                    "docStatus": "final",
+                                    "content": [
+                                        {
+                                            "attachment": {
+                                                "url": "https://evil.example.com/Binary/999",
+                                            }
+                                        }
+                                    ],
+                                }
+                            },
+                        ],
+                    },
+                )
+            if request.url.path.startswith("/fhir/R4/"):
+                return httpx.Response(200, json={"resourceType": "Bundle", "entry": []})
+            return httpx.Response(404, json={})
+
+        medplum = ReadOnlyMedplumClient(
+            settings=MedplumSettings(
+                base="https://app.pattacare.com/fhir/R4",
+                email="u@test",
+                password="pw",
+                project="PattaCare",
+            ),
+            transport=httpx.MockTransport(handler),
+        )
+        ctx = await retrieve_patient_discharge_context(medplum, TEST_PATIENT_ID)
+        await medplum.aclose()
+
+        assert external_called is False
+        assert all(m in ("GET", "POST") for m in methods_seen)
+        # Only GET for /fhir/R4/* (POST is only auth/login and oauth2/token)
+        assert len(ctx.approved_instructions) == 1
+        assert ctx.approved_instructions[0].source_reference == "DocumentReference/doc-bin"
+        assert ctx.approved_instructions[0].text == "You may take a brief warm shower after 72 hours."
+
+    def test_episode_discharge_note_requires_verified_approval_and_provenance(self):
+        ep_id = "ep-100"
+        base_episode = {
+            "resourceType": "EpisodeOfCare",
+            "id": ep_id,
+            "patient": {"reference": f"Patient/{TEST_PATIENT_ID}"},
+            "status": "finished",
+            "extension": [
+                {
+                    "url": "https://pattacare.com/fhir/StructureDefinition/discharge-note",
+                    "valueString": "Keep surgical dressing dry for 48 hours.",
+                },
+                {
+                    "url": "https://pattacare.com/fhir/StructureDefinition/discharged-by",
+                    "valueReference": {"reference": "Practitioner/prac-1", "display": "Dr. A"},
+                },
+                {
+                    "url": "https://pattacare.com/fhir/StructureDefinition/discharge-date",
+                    "valueDate": "2026-12-30",
+                },
+            ],
+        }
+
+        # 1. Missing Provenance -> rejected
+        ctx_no_prov = build_discharge_context_from_bundle({
+            "patient": {"resourceType": "Patient", "id": TEST_PATIENT_ID},
+            "resources": {"EpisodeOfCare": [base_episode], "DocumentReference": [], "Provenance": []},
+        })
+        assert ctx_no_prov.approved_instructions == []
+
+        # 2. Mismatched Practitioner in Provenance -> rejected
+        ctx_mismatch = build_discharge_context_from_bundle({
+            "patient": {"resourceType": "Patient", "id": TEST_PATIENT_ID},
+            "resources": {
+                "EpisodeOfCare": [base_episode],
+                "DocumentReference": [],
+                "Provenance": [
+                    {
+                        "resourceType": "Provenance",
+                        "id": "prov-bad",
+                        "target": [{"reference": f"EpisodeOfCare/{ep_id}"}],
+                        "activity": {"text": "discharge"},
+                        "agent": [{"who": {"reference": "Practitioner/other"}}],
+                    }
+                ],
+            },
+        })
+        assert ctx_mismatch.approved_instructions == []
+
+        # 3. Verified status=finished + discharged-by + discharge-date + matching Provenance -> accepted
+        ctx_ok = build_discharge_context_from_bundle({
+            "patient": {"resourceType": "Patient", "id": TEST_PATIENT_ID},
+            "resources": {
+                "EpisodeOfCare": [base_episode],
+                "DocumentReference": [],
+                "Provenance": [
+                    {
+                        "resourceType": "Provenance",
+                        "id": "prov-ok",
+                        "target": [{"reference": f"EpisodeOfCare/{ep_id}"}],
+                        "activity": {"text": "discharge"},
+                        "agent": [{"who": {"reference": "Practitioner/prac-1"}}],
+                    }
+                ],
+            },
+        })
+        assert len(ctx_ok.approved_instructions) == 1
+        assert ctx_ok.approved_instructions[0].source_reference == f"EpisodeOfCare/{ep_id}"
+        assert ctx_ok.approved_instructions[0].text == "Keep surgical dressing dry for 48 hours."
+
+    @pytest.mark.asyncio
+    async def test_missing_approved_instructions_when_only_sbar_and_abdm_exist_returns_handoff(
+        self, framework_config
+    ):
+        medplum = _mock_medplum_client(
+            patient={"resourceType": "Patient", "id": TEST_PATIENT_ID},
+            docs=[
+                {
+                    "resourceType": "DocumentReference",
+                    "id": "sbar-only",
+                    "subject": {"reference": f"Patient/{TEST_PATIENT_ID}"},
+                    "status": "current",
+                    "docStatus": "final",
+                    "category": [{"coding": [{"code": "clinical-note"}]}],
+                    "type": {
+                        "coding": [{"system": "http://loinc.org", "code": "11506-3"}],
+                        "text": "Post-Operative SBAR Clinical Handover Note",
+                    },
+                    "content": [{"attachment": {"data": _b64("Internal SBAR handover text.")}}],
+                },
+                {
+                    "resourceType": "DocumentReference",
+                    "id": "abdm-only",
+                    "subject": {"reference": f"Patient/{TEST_PATIENT_ID}"},
+                    "status": "current",
+                    "type": {"coding": [{"code": "abdm-hiu-external-record"}]},
+                    "content": [{"attachment": {"title": "DischargeSummary"}}],
+                },
+            ],
+        )
+        agent = DischargeQAAgent(framework_config, medplum_client=medplum)
+        res = await agent.answer_for_patient(TEST_PATIENT_ID, "Can I take a bath after surgery?")
+        await medplum.aclose()
+
+        assert res.decision == "handoff"
+        assert res.handoff_reason == "not_in_instructions"
+        assert res.source_reference is None
         assert res.source_quote is None

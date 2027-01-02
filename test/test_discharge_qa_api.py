@@ -191,7 +191,7 @@ class TestDischargeQAChatAPI:
 
         with TestClient(app) as client:
             resp = client.post(
-                "/api/agents/discharge-qa",
+                "/api/agent/discharge-qa",
                 headers={"Authorization": "Bearer test-token"},
                 json={"patient_id": PATIENT_A, "question": "When can I wet my knee?", "session_id": "sess-1"},
             )
@@ -207,7 +207,7 @@ class TestDischargeQAChatAPI:
         app = _build_test_app(medplum)
         with TestClient(app) as client:
             resp = client.post(
-                "/api/agents/discharge-qa",
+                "/api/agent/discharge-qa",
                 headers={"Authorization": "Bearer test-token"},
                 json={"patient_id": PATIENT_A, "question": "I have severe chest pain and cannot breathe."},
             )
@@ -224,7 +224,7 @@ class TestDischargeQAChatAPI:
         app = _build_test_app(medplum)
         with TestClient(app) as client:
             resp = client.post(
-                "/api/agents/discharge-qa",
+                "/api/agent/discharge-qa",
                 headers={"Authorization": "Bearer test-token"},
                 json={"patient_id": PATIENT_A, "question": "Can I go skydiving next week?"},
             )
@@ -237,7 +237,7 @@ class TestDischargeQAChatAPI:
         app = _build_test_app(_make_medplum())
         with TestClient(app) as client:
             resp = client.post(
-                "/api/agents/discharge-qa",
+                "/api/agent/discharge-qa",
                 headers={"Authorization": "Bearer test-token"},
                 json={"question": "When can I shower?"},
             )
@@ -247,7 +247,7 @@ class TestDischargeQAChatAPI:
         app = _build_test_app(_make_medplum())
         with TestClient(app) as client:
             resp = client.post(
-                "/api/agents/discharge-qa",
+                "/api/agent/discharge-qa",
                 json={"patient_id": PATIENT_A, "question": "When can I shower?"},
             )
         assert resp.status_code == 401
@@ -256,7 +256,7 @@ class TestDischargeQAChatAPI:
         app = _build_test_app(_make_medplum(patients={}))
         with TestClient(app) as client:
             resp = client.post(
-                "/api/agents/discharge-qa",
+                "/api/agent/discharge-qa",
                 headers={"Authorization": "Bearer test-token"},
                 json={"patient_id": PATIENT_A, "question": "When can I shower?"},
             )
@@ -266,7 +266,7 @@ class TestDischargeQAChatAPI:
         app = _build_test_app(_make_medplum(auth_fails=True))
         with TestClient(app) as client:
             resp = client.post(
-                "/api/agents/discharge-qa",
+                "/api/agent/discharge-qa",
                 headers={"Authorization": "Bearer test-token"},
                 json={"patient_id": PATIENT_A, "question": "When can I shower?"},
             )
@@ -293,7 +293,7 @@ class TestDischargeQAChatAPI:
 
         with TestClient(app) as client:
             resp = client.post(
-                "/api/agents/discharge-qa",
+                "/api/agent/discharge-qa",
                 headers={"Authorization": "Bearer test-token"},
                 json={"patient_id": PATIENT_A, "question": "When can I shower?"},
             )
@@ -311,7 +311,7 @@ class TestDischargeQAChatAPI:
         )
         with TestClient(app) as client:
             resp = client.post(
-                "/api/agents/discharge-qa",
+                "/api/agent/discharge-qa",
                 headers={"Authorization": "Bearer test-token"},
                 json={"patient_id": PATIENT_B, "question": "When can I shower?"},
             )

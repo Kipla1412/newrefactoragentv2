@@ -20,9 +20,11 @@ AgentComponents               bundle injected into AgentFactory (DIP)
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol
 
 from config.config import Config
+from config.loader import get_agents_yaml_path
 from config.schemas import AgentYaml
 from registries.model_registry import ModelRegistry
 from registries.prompt_registry import PromptRegistry
@@ -116,21 +118,79 @@ class AgentConfigProvider:
         self._known_agents = set(known_agents or ())
         self._loader_factory = loader_factory
         self._loader: Any | None = None
-
-    def _get_loader(self, config: Config):
-        """Return the cached loader, building it on first use."""
-        if self._loader is None:
-            factory = self._loader_factory or self._default_loader_factory
-            self._loader = factory(config, self._known_agents)
-            self._loader.load()  # populate the discovery cache once
-        return self._loader
+        self._resolved_cache: dict[tuple[Path, Path], Any] = {}
 
     @staticmethod
-    def _default_loader_factory(config: Config, known_agents: set[str]):
+    def _resolve_base_dir(config: Config, base_dir: Path | None = None) -> Path:
+        if base_dir is not None:
+            return base_dir.resolve()
+        cfg_cwd = getattr(config, "cwd", None)
+        if cfg_cwd is not None:
+            return Path(cfg_cwd).resolve()
+        return Path(__file__).resolve().parent.parent
+
+    def _cache_key(
+        self,
+        config: Config,
+        *,
+        agents_yaml_path: Path | None = None,
+        base_dir: Path | None = None,
+    ) -> tuple[Path, Path]:
+        resolved_base = self._resolve_base_dir(config, base_dir)
+        yaml_path = (agents_yaml_path or get_agents_yaml_path(cwd=resolved_base)).resolve()
+        return (yaml_path, resolved_base)
+
+    def register_resolved(
+        self,
+        resolved: Any,
+        *,
+        agents_yaml_path: Path | None = None,
+        base_dir: Path | None = None,
+    ) -> None:
+        """Register an already-resolved configuration from startup bootstrap."""
+        resolved_base = (base_dir or Path(__file__).resolve().parent.parent).resolve()
+        yaml_path = (agents_yaml_path or get_agents_yaml_path(cwd=resolved_base)).resolve()
+        self._resolved_cache[(yaml_path, resolved_base)] = resolved
+
+    def _get_resolved(self, config: Config) -> Any | None:
+        """Return cached ResolvedAgentConfig, loading once per (yaml, base_dir)."""
+        key = self._cache_key(config)
+        if key in self._resolved_cache:
+            return self._resolved_cache[key]
+
+        if self._loader_factory is not None:
+            loader = self._loader_factory(config, self._known_agents)
+        else:
+            loader = self._default_loader_factory(
+                config,
+                self._known_agents,
+                base_dir=key[1],
+                agents_yaml_path=key[0],
+            )
+        resolved = loader.load()
+        self._loader = loader
+        resolved_obj = resolved if resolved is not None else getattr(loader, "resolved", None)
+        if resolved_obj is not None:
+            self._resolved_cache[key] = resolved_obj
+        return resolved_obj
+
+    @staticmethod
+    def _default_loader_factory(
+        config: Config,
+        known_agents: set[str],
+        *,
+        base_dir: Path | None = None,
+        agents_yaml_path: Path | None = None,
+    ):
         """Build the framework's standard AgentConfigLoader."""
         from config.agent_config_loader import AgentConfigLoader
 
-        return AgentConfigLoader(config, known_agents=known_agents)
+        return AgentConfigLoader(
+            config,
+            base_dir=base_dir,
+            known_agents=known_agents,
+            agents_yaml_path=agents_yaml_path,
+        )
 
     def provide(
         self,
@@ -155,14 +215,10 @@ class AgentConfigProvider:
         enabled_agents: dict[str, AgentYaml] = {}
         model_registry: ModelRegistry | None = None
 
-        if resolved is not None:
-            enabled_agents = resolved.enabled_agents
-            model_registry = resolved.model_registry
-        else:
-            loader = self._get_loader(config)
-            if loader.resolved is not None:
-                enabled_agents = loader.resolved.enabled_agents
-                model_registry = loader.resolved.model_registry
+        target_resolved = resolved if resolved is not None else self._get_resolved(config)
+        if target_resolved is not None:
+            enabled_agents = target_resolved.enabled_agents
+            model_registry = target_resolved.model_registry
 
         if name in enabled_agents:
             return enabled_agents[name], model_registry

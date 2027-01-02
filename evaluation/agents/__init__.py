@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Mapping
 
-from evaluation.agents import intake
+from evaluation.agents import intake, pha
 from evaluation.adapters import mlflow_scorer
 from evaluation.core.registry import MetricRegistry
 from utils.logging_config import get_logger
@@ -26,6 +26,7 @@ logger = get_logger(__name__)
 #: ``EvaluationContext.agent_name``, which is what links configuration to metrics.
 AGENT_METRIC_SETS: dict[str, Callable[[MetricRegistry], None]] = {
     "intake": intake.register,
+    "pha": pha.register,
 }
 
 

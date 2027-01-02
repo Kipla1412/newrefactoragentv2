@@ -16,9 +16,26 @@ import hashlib
 import json
 import logging
 import os
+import tempfile
+import threading
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
+# Per-path write locks prevent concurrent threads from racing on the same
+# scope file; unique temp files prevent collisions across processes too.
+_PATH_LOCKS: dict[str, threading.Lock] = {}
+_PATH_LOCKS_GUARD = threading.Lock()
+
+
+def _lock_for_path(path: Path) -> threading.Lock:
+    key = str(path.resolve())
+    with _PATH_LOCKS_GUARD:
+        lock = _PATH_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _PATH_LOCKS[key] = lock
+        return lock
 
 #: Sub-directory of the data dir holding one file per scope.
 DIRECTORY_NAME = "user_memory"
@@ -85,37 +102,58 @@ class ScopedUserMemory:
         self, user_id: str | None, key: str, value: str, agent_id: str | None = None
     ) -> None:
         """Store one note for a scope."""
-        notes = self.load(user_id, agent_id)
-        notes[key] = value
-        if len(notes) > MAX_ENTRIES:
-            # Drop the oldest insertion, which dict order preserves.
-            for stale in list(notes)[: len(notes) - MAX_ENTRIES]:
-                notes.pop(stale, None)
-        self._write(user_id, notes, agent_id)
+        path = self.path_for(user_id, agent_id)
+        with _lock_for_path(path):
+            notes = self.load(user_id, agent_id)
+            notes[key] = value
+            if len(notes) > MAX_ENTRIES:
+                # Drop the oldest insertion, which dict order preserves.
+                for stale in list(notes)[: len(notes) - MAX_ENTRIES]:
+                    notes.pop(stale, None)
+            self._write_unlocked(path, notes)
 
     def delete(self, user_id: str | None, key: str, agent_id: str | None = None) -> bool:
         """Delete one note. Returns whether it existed."""
-        notes = self.load(user_id, agent_id)
-        if key not in notes:
-            return False
-        del notes[key]
-        self._write(user_id, notes, agent_id)
-        return True
+        path = self.path_for(user_id, agent_id)
+        with _lock_for_path(path):
+            notes = self.load(user_id, agent_id)
+            if key not in notes:
+                return False
+            del notes[key]
+            self._write_unlocked(path, notes)
+            return True
 
     def clear(self, user_id: str | None, agent_id: str | None = None) -> int:
         """Delete every note in a scope. Returns the count removed."""
-        notes = self.load(user_id, agent_id)
-        self._write(user_id, {}, agent_id)
-        return len(notes)
+        path = self.path_for(user_id, agent_id)
+        with _lock_for_path(path):
+            notes = self.load(user_id, agent_id)
+            self._write_unlocked(path, {})
+            return len(notes)
 
     def _write(
         self, user_id: str | None, notes: dict[str, str], agent_id: str | None
     ) -> None:
         path = self.path_for(user_id, agent_id)
+        with _lock_for_path(path):
+            self._write_unlocked(path, notes)
+
+    @staticmethod
+    def _write_unlocked(path: Path, notes: dict[str, str]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"entries": notes}
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(
-            json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+        payload = json.dumps({"entries": notes}, indent=2, ensure_ascii=False)
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(path.parent),
+            prefix=f".{path.stem}.",
+            suffix=".tmp",
         )
-        os.replace(temporary, path)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+            os.replace(tmp_name, path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise

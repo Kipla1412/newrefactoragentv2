@@ -93,6 +93,21 @@ class TestOperations:
 
         assert len(store.load("alice")) == MAX_ENTRIES
 
+    def test_concurrent_writes_preserve_all_entries_and_leave_no_tmp(self, store, tmp_path):
+        from concurrent.futures import ThreadPoolExecutor
+
+        def write_one(i: int) -> None:
+            store.set("alice", f"goal_{i}", f"value_{i}", agent_id="pha_health_coach")
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(write_one, range(40)))
+
+        loaded = store.load("alice", agent_id="pha_health_coach")
+        assert len(loaded) == 40
+        assert loaded["goal_0"] == "value_0"
+        assert loaded["goal_39"] == "value_39"
+        assert list((tmp_path / "user_memory").glob("*.tmp")) == []
+
 
 class TestPHAAgentScopeIntegration:
     def _patch_data_dir(self, monkeypatch, tmp_path: Path) -> Path:
